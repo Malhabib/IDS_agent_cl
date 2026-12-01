@@ -1,13 +1,181 @@
-# EV-IDS-Agent V6 — Triple LLM, V33
+# EV-IDS-Agent V6 — Triple LLM, V34
 
 Pipeline, prompts, the seven-step detection flow, the A/B/C/D scenarios and the
-V23-style per-session explainability output are **unchanged**. Everything below
-is a fix to how the framework talks to the models and to how it reports what
-happened.
+V23-style per-session explainability output are **unchanged**. V34 is a
+reporting release: it explains *why* two runs give different numbers, and
+records what is needed to tell whether two runs are comparable.
+
+Check you are running this copy: `python selftest_v34.py` prints
+**V34 OFFLINE SELF-TEST** and **fingerprint dd5c096b**. The fingerprint is the
+same as V33's on purpose: it covers the decision configuration, and that has
+not changed.
 
 ---
 
-## V33 at a glance
+## V34 — investigation and engineering report
+
+### 1. The problem
+
+The V33 Scenario A run (n = 100) reported Llama 0.87, Qwen 0.87 and
+GLM-4.7-flash 0.85 accuracy. The V32 run had reported Llama 0.95 and Qwen 1.00.
+V33 was meant to change metrics and reporting only. The questions were: what
+caused the drop, is it a defect, and what has to change.
+
+### 2. Investigation
+
+**2.1 Did the code change the decisions? No.** Each module was compared
+version against version, with version numbers normalised:
+
+| Comparison | Detection pipeline (agent) | Sample selection, model training, per-session classification |
+|---|---|---|
+| V31 → V32 | 1 docstring line | unchanged |
+| V32 → V33 | the Ollama call retry only | identical, function by function |
+| V33 → V34 | **identical** | identical; selection verified on 20 dataset/design/seed combinations |
+
+The only V33 change inside the agent is the retry of a failed call. The V33
+run had **0 LLM errors** for all three models, so the retry never ran and
+could not have changed a single verdict.
+
+**2.2 Did the two runs evaluate the same sessions? No.** The V33 report itself
+shows this. The fixed baseline "delivered/requested > 1.3 ⇒ Attack" has no
+model in it, so its score depends only on which sessions were drawn:
+
+| | V32 run | V33 run |
+|---|---|---|
+| Ratio rule (>1.3) accuracy | **1.000** | **0.870** (13 false alarms) |
+
+A rule that cannot change scored differently, so the two samples differ.
+V33's zone table shows where: 3 normal sessions in BORDERLINE_HIGH and 10 in
+EASY_ATTACK, i.e. **13 normal sessions that delivered more than 1.3× what was
+requested**. These are the *hard counterexamples*: the label contradicts the
+physics.
+
+**2.3 The V33 run with the hard counterexamples separated.** These figures
+come from the V33 report's own zone and confusion tables:
+
+| System | All 100 | Standard sessions (87) | Hard counterexamples (13) |
+|---|---|---|---|
+| Llama3 agent | 0.870 | **0.989** (86/87) | 1/13 |
+| Qwen3.5 agent | 0.870 | **1.000** (87/87) | 0/13 |
+| GLM-4.7-flash agent | 0.850 | **0.977** (85/87) | 0/13 |
+| Ratio rule (>1.3) | 0.870 | 1.000 (87/87) | 0/13 |
+| ML majority vote | 0.720 | 0.724 (63/87) | 9/13 |
+
+On the sessions comparable with V32's sample, V33 scored 0.989 / 1.000 / 0.977,
+equal to or better than V32's 0.95 / 1.00. **Every lost point is a hard
+counterexample.**
+
+**2.4 Root cause.** The runner offers two sampling designs (since V27):
+
+1. *balanced*: a class-proportional random draw, which almost never contains a
+   hard counterexample;
+2. *stratified* (the default): the same draw plus all available hard
+   counterexamples, up to 20% of the sample.
+
+The V33 run used design 2: its sample contained all 13 hard counterexamples in
+the test split. The V32 run contained none, so it used design 1 (or a
+different train/test split). **Neither the design nor the split was recorded
+in the results file**, so this could not be seen from the results.
+
+**2.5 Ruled out:**
+- Qwen was faster in V33 (581 vs 980 s per session). That reflects GPU
+  residency on the machine, not decisions.
+- GLM's 15 repaired verdicts and 4 ML fallbacks are format compliance, the
+  same mechanism as in every earlier version.
+- RAG fell back to static text in both runs (no vector store), so it did not
+  differ between them.
+
+### 3. Defects (process, not detection)
+
+| # | Defect | Effect |
+|---|---|---|
+| D1 | The sampling design, hard-case content and train/test split were not saved with the results | Two runs could not be checked for comparability |
+| D2 | Reports gave one overall number with no sample composition | Invited comparing numbers from incompatible samples |
+| D3 | No automatic comparison with the previous run | A composition change looked like a regression |
+
+### 4. Changes in V34
+
+- **The sample composition is reported first, in every run.** It shows
+  sessions, attacks and normals, design, seed and hard counterexamples
+  (`table_sample_composition`).
+- **Standard vs hard split** (`table_hard_case_split`). For every classifier,
+  the majority vote, the ratio rule, the LLM ensemble and each agent, it gives
+  accuracy and Macro-F1 on all sessions; accuracy, Macro-F1, MCC, DR and FAR on
+  the standard sessions; and accuracy on the hard counterexamples. The standard
+  columns are comparable across designs.
+- **Automatic comparison with the previous run.** At the end of a run, the
+  latest earlier run of the same scenario (any version) is compared with it:
+  composition, each agent on all / standard / hard sessions, and the sessions
+  both runs evaluated. If the composition differs, it says so
+  (`comparison/table_compare_with_previous_run`).
+- **Results files record what was evaluated:** `sampling_design`,
+  `hard_indices`, `hard_available_in_test`, `test_split_size`,
+  `test_split_hash` and `selected_hash`. Two runs evaluated the same sessions
+  exactly when `selected_hash` matches.
+- **One definition of a hard counterexample**, in
+  `paper_metrics_v34.is_hard_case`. The sampler imports it, so the sessions
+  forced in are exactly the sessions the report splits out.
+- **The design prompt now says what each design does to the headline number.**
+- **Checking existing files:** for results saved before V34, the hard
+  counterexamples are found from each row's stored ratio.
+
+  ```
+  python paper_metrics_v34.py --compare <V32 results.json> <V33 results.json>
+  ```
+
+  This is optional. A V34 run does it automatically.
+- **Unchanged:** the agent module, the statistics module, which sessions are
+  sampled, the prompts, generation settings and verdict parsing.
+
+### 5. Verification
+
+| Check | Result |
+|---|---|
+| Self-test | 237/237. New checks cover: the hard-case definition and band edges; composition and split on an exact replica of the V33 run (0.87 overall → 86/87 standard for Llama, 87/87 for Qwen); recorded hard set preferred over rounded ratios; comparison table flags differing composition; runner and metrics share one definition; sampling records design and fingerprints |
+| Integration test | 41/41 |
+| Agent and statistics modules vs V33 | identical apart from the version number |
+| Sampling, V33 vs V34 code | identical selections in 20 combinations (5 datasets × 2 designs × 2 seeds, including ratio exactly 1.3, missing ratio, zero demand) |
+| Real runner menu, end to end, stand-in LLMs that follow the ratio | Balanced run then stratified run in one workspace: overall 0.96 → 0.82, standard sessions 1.000 → 1.000. The automatic comparison flagged the composition change. All three models 50/50 sessions. |
+| Same, with the paper experiments on | All 8 artifacts produced (Tables 6/7, 8a, 8b, 9, 10, Figures 7–8, standard vs hard split); no errors |
+
+### 6. Reporting this in the paper
+
+- The stratified design is the more defensible main evaluation. It includes
+  the sessions that separate a reasoning system from a threshold. Report the
+  overall numbers **and** the split table.
+- On standard sessions the agents reach 0.98–1.00. On the 13 hard
+  counterexamples they follow the physics and raise an alarm, as the ratio rule
+  does. The ML majority, whose features exclude the ratio, gets 9 of 13 right.
+  A reviewer will ask about this. It is the honest limitation, and the split
+  table states it.
+- To reproduce a V32-style headline, choose design 1, the same seed and
+  "Use existing models: yes". The composition table will then show 0 hard
+  counterexamples.
+
+### 7. Run order
+
+```
+python selftest_v34.py              # fingerprint dd5c096b, 237 passed
+python integration_test_v34.py      # 41 passed
+python healthcheck_v34.py --n 100
+python simple_run_v6_triple_llm_v34.py
+```
+
+### 8. Known limitations (not code defects)
+
+- **RAG:** with no ChromaDB collection, the knowledge text is static. Build the
+  knowledge base, or describe it as static domain knowledge.
+- **The agents' verdicts track the delivery-ratio rule closely.** On the V33
+  run, Qwen's verdicts equal the rule on every session.
+- **Hard counterexamples:** whether they are genuine edge cases or label noise
+  in the dataset is worth checking in the ACN source before the paper treats
+  them as attacks the agent "misses".
+- **Speed:** GLM-4.7-flash on the 6 GB machine takes about 21 minutes per
+  session.
+
+---
+
+## V33 (previous release) at a glance
 
 **V33 = V32 + one round of fixes to how results are run and reported.** The
 detection pipeline (prompts, the two-stage flow, budgets, verdict parsing) is
@@ -20,7 +188,7 @@ on the same sessions, then the Table 8 (b) and Table 9 experiments, then writes
 every paper table and figure. There is no model-subset prompt, no merge step
 and no separate metrics command.
 
-Check you are running this copy: `python selftest_v33.py` prints
+Check you are running this copy: `python selftest_v34.py` prints
 **fingerprint dd5c096b** and **V33 OFFLINE SELF-TEST**.
 
 ### One run, all three models
@@ -70,22 +238,22 @@ Details of the paper-metrics work in §0b:
 Files (all in one folder):
 
 ```
-ev_ids_agent_v6_triple_llm_v33.py   detection pipeline (unchanged since V31) + retrying transport
-simple_run_v6_triple_llm_v33.py     interactive runner, run modes 1–3
-paper_metrics_v33.py                paper tables and figures from results JSON
-llm_eval_metrics_v33.py             statistics helpers
-selftest_v33.py                     offline gate, seconds
-integration_test_v33.py             end-to-end gate on synthetic data, ~1 min
-healthcheck_v33.py                  live-model gate, minutes
+ev_ids_agent_v6_triple_llm_v34.py   detection pipeline (unchanged since V31) + retrying transport
+simple_run_v6_triple_llm_v34.py     interactive runner, run modes 1–3
+paper_metrics_v34.py                paper tables and figures from results JSON
+llm_eval_metrics_v34.py             statistics helpers
+selftest_v34.py                     offline gate, seconds
+integration_test_v34.py             end-to-end gate on synthetic data, ~1 min
+healthcheck_v34.py                  live-model gate, minutes
 ```
 
 Run order:
 
 ```
-python selftest_v33.py
-python integration_test_v33.py
-python healthcheck_v33.py --n 50
-python simple_run_v6_triple_llm_v33.py
+python selftest_v34.py
+python integration_test_v34.py
+python healthcheck_v34.py --n 50
+python simple_run_v6_triple_llm_v34.py
 ```
 
 The results format is unchanged and the XAI cache (`xai_cache.pkl`) carries
@@ -146,11 +314,11 @@ SHAP recompute — minutes of KernelExplainer work — for no benefit.
 
 ## 0b. Paper metrics (added on V31, released as V32; metrics only)
 
-`ev_ids_agent_v6_triple_llm_v33.py` is byte-for-byte unchanged by this work, and
+`ev_ids_agent_v6_triple_llm_v34.py` is byte-for-byte unchanged by this work, and
 a standard run executes exactly the same detection pipeline as before. Every
 addition reads the results JSON a run saves.
 
-### `paper_metrics_v33.py`
+### `paper_metrics_v34.py`
 
 Runs automatically at the end of every run; there is nothing to run by hand.
 It writes every table as CSV **and** LaTeX (booktabs) and every figure as PNG
@@ -386,7 +554,7 @@ make the outputs wrong — CPU inference is still inference — but it is the di
 source of the multi-day runtime, and it means Qwen was never measured under the
 same conditions as the other two models.
 
-The advisor in `healthcheck_v33.py` now distinguishes weights from loaded
+The advisor in `healthcheck_v34.py` now distinguishes weights from loaded
 footprint and states which models fit at 8192, which fit only at 4096, and which
 cannot fit at all.
 
@@ -406,7 +574,7 @@ Where a target does not fit, the levers are, in order:
 1. **Free VRAM.** Desktop applications held 1.7–7.7 GB on the test machine.
 2. **Lower `num_ctx`.** The KV cache scales with the window, so this changes
    the VRAM a model needs *without changing the model*.
-   `set EV_IDS_NUM_CTX=6144`, or `healthcheck_v33.py --num-ctx 6144`.
+   `set EV_IDS_NUM_CTX=6144`, or `healthcheck_v34.py --num-ctx 6144`.
 3. **A larger GPU.** `glm-4.7-flash` is 19 GB and needs a 24 GB card.
 
 `num_ctx` has a hard floor, computed by `min_viable_num_ctx()` from the actual
@@ -427,9 +595,9 @@ Run them in order. Each must exit 0 before the next is worth running.
 
 | gate | time | needs | catches |
 |---|---|---|---|
-| `python selftest_v33.py` | seconds | nothing | verdict/section parsing, provenance, budget arithmetic, SHAP sign, renamed-symbol `NameError`s |
-| `python integration_test_v33.py` | ~1 min | nothing | the seven steps wired together: real classifiers, real SHAP, scripted model, 41 assertions |
-| `python healthcheck_v33.py --n 50` | minutes | Ollama | VRAM residency, the context actually granted, verdict rate, error rate, and the **projected total hours** |
+| `python selftest_v34.py` | seconds | nothing | verdict/section parsing, provenance, budget arithmetic, SHAP sign, renamed-symbol `NameError`s |
+| `python integration_test_v34.py` | ~1 min | nothing | the seven steps wired together: real classifiers, real SHAP, scripted model, 41 assertions |
+| `python healthcheck_v34.py --n 50` | minutes | Ollama | VRAM residency, the context actually granted, verdict rate, error rate, and the **projected total hours** |
 
 Neither of the first two needs Ollama, a GPU, or your dataset — the integration
 test generates synthetic sessions and trains the seven classifiers on them.
@@ -472,7 +640,7 @@ instruction asked for a prediction, contradicting the framework's own system
 prompt, which reserves the verdict for Stage 2.
 
 Every block now tracks the session, the repair call is included, and
-`selftest_v33.py` asserts all of it — 75 assertions — so it cannot regress.
+`selftest_v34.py` asserts all of it — 75 assertions — so it cannot regress.
 Raw Stage 1, Stage 2 and repair responses are written to
 `healthcheck_transcript_<model>.txt` on every run, because diagnosing "no
 verdict stated" from a counter alone is guesswork.

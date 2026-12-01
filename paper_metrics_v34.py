@@ -1,16 +1,16 @@
-# paper_metrics_v33.py
+# paper_metrics_v34.py
 """
-Paper-ready metrics, tables and figures for EV-IDS-Agent V33.
+Paper-ready metrics, tables and figures for EV-IDS-Agent V34.
 
 Reads the results JSON files the runner writes and produces every table and
 figure as CSV + LaTeX and PNG + PDF. It never calls a model and never touches
 the detection pipeline: everything here is computed after the fact from what a
 run saved, so it costs no GPU time and works on runs already finished.
 
-    python paper_metrics_v33.py results/triple_llm_v6_v33_*.json
-    python paper_metrics_v33.py run_a.json run_b.json --out paper_out
+    python paper_metrics_v34.py results/triple_llm_v6_v34_*.json
+    python paper_metrics_v34.py run_a.json run_b.json --out paper_out
 
-Mapping to the IDS-Agent paper (Li et al.) -- see RELEASE_NOTES_V33.md:
+Mapping to the IDS-Agent paper (Li et al.) -- see RELEASE_NOTES_V34.md:
 
   Tables 6/7  per-class F-score of each classifier, the majority vote and the
               agent. Classes here are Normal and Attack (binary task; attack
@@ -43,7 +43,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from llm_eval_metrics_v33 import (mcnemar_test, cohens_kappa,
+from llm_eval_metrics_v34 import (mcnemar_test, cohens_kappa,
                                   expected_calibration_error, xai_faithfulness,
                                   format_compliance, llm_error_rate)
 
@@ -308,6 +308,73 @@ def ensemble_view(agent_rows: Dict[str, List[Dict]], indices: List[int]):
 def restrict(rows: List[Dict], indices: List[int]) -> List[Dict]:
     by = {r['index']: r for r in rows}
     return [by[i] for i in indices if i in by]
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# HARD COUNTEREXAMPLES (V34)
+# ══════════════════════════════════════════════════════════════════════════════
+# A session whose label contradicts its delivery-ratio band: a NORMAL session
+# that delivered more than 1.3x what was requested, or an ATTACK whose ratio is
+# in the normal band 0.8-1.2. The runner's stratified sampling design forces
+# these into a sample (~20%); a balanced draw almost never contains one.
+#
+# This is the single definition. The runner imports it, so the sessions the
+# sampler forces in and the sessions the metrics split out are the same.
+#
+# Why it matters: V33 and V32 ran the identical pipeline, yet V33 reported
+# 0.87 against V32's 0.95-1.00, because V33's 100 sessions contained 13 hard
+# counterexamples and V32's contained none. On the other 87 sessions V33 scored
+# 0.989 / 1.000 / 0.977. Overall accuracy from two samples with different
+# composition is not comparable, so every report now shows the split.
+HARD_ATTACK_BAND = 1.3          # ratio above this "looks like" an attack
+HARD_NORMAL_BAND = (0.8, 1.2)   # ratio inside this "looks" normal
+
+
+def is_hard_case(ratio, truth) -> bool:
+    """truth is 'Malicious'/'Normal' (or 1/0)."""
+    try:
+        ratio = float(ratio)
+    except (TypeError, ValueError):
+        return False
+    if math.isnan(ratio) or math.isinf(ratio):
+        return False
+    attack = truth in (ATTACK, 1, True)
+    return ((ratio > HARD_ATTACK_BAND and not attack) or
+            (HARD_NORMAL_BAND[0] <= ratio <= HARD_NORMAL_BAND[1] and attack))
+
+
+def hard_index_set(run: "Run", rows: List[Dict]) -> set:
+    """
+    The hard counterexamples among these rows. A V34 results file records the
+    exact set the sampler used (computed from the unrounded ratio); older files
+    are classified from the ratio stored in each row.
+    """
+    recorded = run.meta.get('hard_indices')
+    if recorded is not None:
+        rec = set(recorded)
+        return {r['index'] for r in rows if r['index'] in rec}
+    return {r['index'] for r in rows
+            if is_hard_case(r['result'].get('delivery_ratio'), r['ground_truth'])}
+
+
+def sample_composition(run: "Run", idx: List[int]) -> Dict:
+    """What the evaluated sessions contain. Two runs are comparable only if
+    this agrees, or if the comparison uses the standard sessions."""
+    first = restrict(next(iter(run.agents.values())), idx)
+    hard = hard_index_set(run, first)
+    n_att = sum(1 for r in first if r['ground_truth'] == ATTACK)
+    design = run.meta.get('sampling_design')
+    if not design:
+        design = ('stratified (inferred: hard cases present)' if hard
+                  else 'balanced (inferred: no hard cases)')
+    return {'n': len(first), 'attacks': n_att, 'normals': len(first) - n_att,
+            'hard': len(hard),
+            'hard_normals': sum(1 for r in first if r['index'] in hard
+                                and r['ground_truth'] == NORMAL),
+            'hard_attacks': sum(1 for r in first if r['index'] in hard
+                                and r['ground_truth'] == ATTACK),
+            'standard': len(first) - len(hard), 'design': design,
+            'seed': run.seed, 'hard_set': hard}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -839,6 +906,65 @@ def table_zones(run: Run, idx) -> Table:
                   "on its normals; '—' = the zone has no sessions of that class."])
 
 
+def table_sample_composition(run: Run, idx) -> Table:
+    c = sample_composition(run, idx)
+    rows = [['Sessions evaluated', c['n']],
+            ['Attacks / Normals', f"{c['attacks']} / {c['normals']}"],
+            ['Sampling design', c['design']],
+            ['Sampling seed', c['seed']],
+            ['Hard counterexamples', f"{c['hard']} ({c['hard_normals']} normal with ratio "
+                                     f"> {HARD_ATTACK_BAND:g}, {c['hard_attacks']} attack "
+                                     f"with ratio {HARD_NORMAL_BAND[0]:g}-{HARD_NORMAL_BAND[1]:g})"],
+            ['Standard sessions', c['standard']]]
+    return Table('table_sample_composition',
+                 f"Composition of the evaluated sample, Scenario {run.letter}",
+                 ['Quantity', 'Value'], rows,
+                 ["Hard counterexample = the label contradicts the delivery-ratio "
+                  "band. Overall accuracy is only comparable between runs with the "
+                  "same composition; compare runs on the standard sessions "
+                  "(table_hard_case_split) otherwise."])
+
+
+def table_hard_case_split(run: Run, idx, systems) -> Table:
+    """
+    Every system on ALL sessions, on the STANDARD sessions and on the HARD
+    counterexamples. The standard columns are what a balanced draw measures,
+    so they are comparable with runs that used one; the hard columns show how
+    each system handles sessions whose physics and label disagree.
+    """
+    first = restrict(next(iter(run.agents.values())), idx)
+    hard = hard_index_set(run, first)
+    mask = [r['index'] in hard for r in first]
+    n_hard = sum(mask)
+    rows = []
+    for name, (kind, v) in systems.items():
+        y, yh = v['y'], v['yhat']
+        if len(y) != len(mask):
+            continue
+        a = binary_metrics(y, yh)
+        ys = [t for t, h in zip(y, mask) if not h]
+        ps = [p for p, h in zip(yh, mask) if not h]
+        s = binary_metrics(ys, ps)
+        hc = sum(1 for t, p, h in zip(y, yh, mask) if h and t == p)
+        rows.append([name, _fmt(a['accuracy']), _fmt(a['macro_f1']),
+                     s['n'], _fmt(s['accuracy']), _fmt(s['macro_f1']), _fmt(s['mcc']),
+                     _fmt(s['recall']), _fmt(s['far']),
+                     n_hard, hc, _fmt(_div(hc, n_hard)) if n_hard else '—'])
+    notes = [f"Standard = sessions whose label agrees with the delivery-ratio band; "
+             f"Hard = counterexamples (normal with ratio > {HARD_ATTACK_BAND:g}, or attack "
+             f"with ratio {HARD_NORMAL_BAND[0]:g}-{HARD_NORMAL_BAND[1]:g}).",
+             "The Standard columns are comparable with a balanced-design run, which "
+             "contains almost no hard counterexamples."]
+    if not n_hard:
+        notes.append("This sample contains no hard counterexamples, so All = Standard.")
+    return Table('table_hard_case_split',
+                 f"Performance on all sessions, standard sessions and hard "
+                 f"counterexamples, Scenario {run.letter}",
+                 ['Model', 'All Acc', 'All Macro-F1', 'Std n', 'Std Acc',
+                  'Std Macro-F1', 'Std MCC', 'Std DR', 'Std FAR',
+                  'Hard n', 'Hard correct', 'Hard Acc'], rows, notes)
+
+
 def table_efficiency(run: Run, idx) -> Table:
     rows = []
     for name, rws in run.agents.items():
@@ -1008,7 +1134,7 @@ def table_xai(run: Run, idx) -> Table:
     notes = []
     if not have_xai:
         notes.append("This run predates per-session XAI recording; re-run with the "
-                     "V33 runner to fill this table.")
+                     "V34 runner to fill this table.")
     for name, rws in run.agents.items():
         xf = xai_faithfulness(restrict(rws, idx))
         notes.append(f"{name} Agent cites the dominant SHAP feature in "
@@ -1339,7 +1465,7 @@ def table_lambda(runs: List[Run]) -> List[Table]:
         safe = name.replace(' ', '_').replace('.', '_')
         notes = ["λ1 weights recency and λ2 cosine similarity in long-term-memory "
                  "retrieval (paper Eq. 1). Precision and recall are macro-averaged.",
-                 f"Default in V33: λ1={DEFAULT_LTM_LAMBDA[0]:g}, λ2={DEFAULT_LTM_LAMBDA[1]:g}."]
+                 f"Default in V34: λ1={DEFAULT_LTM_LAMBDA[0]:g}, λ2={DEFAULT_LTM_LAMBDA[1]:g}."]
         if any(r[0].endswith('*') for r in rows):
             notes.append("* the deployed setting, taken from the main run on the same "
                          "sessions rather than run a second time.")
@@ -1412,8 +1538,19 @@ def analyse_run(run: Run, out_dir: str, n_boot: int, source: str, tau: float,
         return written
     systems, _ = _models_on(run, idx)
 
-    tables = [table_per_class_f1(run, idx, systems),
+    comp = sample_composition(run, idx)
+    if verbose:
+        print(f"\n  SAMPLE: {comp['n']} sessions ({comp['attacks']} attacks, "
+              f"{comp['normals']} normals), design {comp['design']}, seed {comp['seed']}, "
+              f"{comp['hard']} hard counterexamples.")
+        if comp['hard']:
+            print(f"  Overall accuracy includes the {comp['hard']} hard counterexamples; "
+                  f"compare with other runs on the standard sessions "
+                  f"(table_hard_case_split).")
+    tables = [table_sample_composition(run, idx),
+              table_per_class_f1(run, idx, systems),
               table_detection(run, idx, systems, n_boot),
+              table_hard_case_split(run, idx, systems),
               table_statistics(run, idx, systems, n_boot)]
     agr = table_agreement(run, idx)
     if agr:
@@ -1453,6 +1590,74 @@ def analyse_run(run: Run, out_dir: str, n_boot: int, source: str, tau: float,
     return written
 
 
+def _agent_split(run: Run, rows: List[Dict], hard: set) -> Dict[str, Tuple[int, int]]:
+    """(correct, n) on all / standard / hard sessions for one agent's rows."""
+    out = {}
+    for part, keep in (('all', lambda i: True), ('standard', lambda i: i not in hard),
+                       ('hard', lambda i: i in hard)):
+        sel = [r for r in rows if keep(r['index'])]
+        out[part] = (sum(1 for r in sel if r['predicted'] == r['ground_truth']), len(sel))
+    return out
+
+
+def compare_runs(old_path: str, new_path: str, verbose: bool = True) -> Optional[Table]:
+    """
+    Explain a difference between two runs before anyone blames the code.
+
+    Reports, for each run, the sample composition and every agent's accuracy on
+    all, standard and hard sessions, plus accuracy on the sessions BOTH runs
+    evaluated (the only like-for-like comparison). The V33-vs-V32 "drop" was
+    entirely a composition difference; this table shows that in one glance.
+    """
+    runs, _ = load_runs([old_path, new_path])
+    if len(runs) != 2:
+        return None
+    old, new = runs
+    if not old.agents or not new.agents:
+        return None
+    co = sample_composition(old, old.common_indices())
+    cn = sample_composition(new, new.common_indices())
+    shared = sorted(set(old.common_indices()) & set(new.common_indices()))
+
+    def acc(c_n):
+        c, n = c_n
+        return f"{c / n:.3f} ({c}/{n})" if n else '—'
+
+    rows = [['Sessions', co['n'], cn['n'], len(shared)],
+            ['Attacks / Normals', f"{co['attacks']}/{co['normals']}",
+             f"{cn['attacks']}/{cn['normals']}", ''],
+            ['Sampling design', co['design'], cn['design'], ''],
+            ['Seed', co['seed'], cn['seed'], ''],
+            ['Hard counterexamples', co['hard'], cn['hard'],
+             len(co['hard_set'] & set(shared))]]
+    for name in new.agents:
+        if name not in old.agents:
+            continue
+        so = _agent_split(old, restrict(old.agents[name], old.common_indices()), co['hard_set'])
+        sn = _agent_split(new, restrict(new.agents[name], new.common_indices()), cn['hard_set'])
+        bo = _agent_split(old, restrict(old.agents[name], shared), co['hard_set'])
+        bn = _agent_split(new, restrict(new.agents[name], shared), cn['hard_set'])
+        rows += [[f"{name}: all sessions", acc(so['all']), acc(sn['all']), ''],
+                 [f"{name}: standard sessions", acc(so['standard']), acc(sn['standard']), ''],
+                 [f"{name}: hard counterexamples", acc(so['hard']), acc(sn['hard']), ''],
+                 [f"{name}: sessions both ran", acc(bo['all']), acc(bn['all']),
+                  len(shared)]]
+    notes = []
+    if co['hard'] != cn['hard']:
+        notes.append(f"The two samples differ in composition ({co['hard']} vs {cn['hard']} "
+                     f"hard counterexamples), so their overall accuracies are NOT "
+                     f"comparable. Compare the 'standard sessions' rows.")
+    if len(shared) < min(co['n'], cn['n']):
+        notes.append(f"Only {len(shared)} sessions are common to both runs (different "
+                     f"seed, design or train/test split).")
+    t = Table('table_compare_with_previous_run',
+              f"This run vs {os.path.basename(old_path)}",
+              ['Quantity', 'Previous run', 'This run', 'Common'], rows, notes)
+    if verbose:
+        print(t.text())
+    return t
+
+
 def paper_checklist(runs: List[Run], produced: List[str]) -> List[Tuple[str, bool, str]]:
     """Which of the IDS-Agent paper's tables and figures exist, and why not."""
     def has(prefix):
@@ -1475,6 +1680,8 @@ def paper_checklist(runs: List[Run], produced: List[str]) -> List[Tuple[str, boo
         ('Figure 7 (confusion)', has('figure7_'), 'figure7_confusion_matrices'),
         ('Figure 8 (confidence)', has('figure8_'),
          'figure8_confidence_by_zone / _by_correct (not out-of-distribution)'),
+        ('Standard vs hard split', has('table_hard_case_split'),
+         'table_sample_composition + table_hard_case_split'),
     ]
     return items
 
@@ -1558,7 +1765,7 @@ def generate_paper_outputs(paths: Sequence[str], out_dir: Optional[str] = None,
         runs, msgs = merge_runs(runs, out_dir)
         for m in msgs:
             print(f"  [merge] {m}")
-    index = [f"# Paper outputs — EV-IDS-Agent V33",
+    index = [f"# Paper outputs — EV-IDS-Agent V34",
              f"", f"Generated {datetime.now():%Y-%m-%d %H:%M} from {len(runs)} run(s)"
              f" and {len(sweeps)} temperature sweep(s).", "",
              "LaTeX tables use `\\usepackage{booktabs}`.", ""]
@@ -1611,6 +1818,11 @@ def generate_paper_outputs(paths: Sequence[str], out_dir: Optional[str] = None,
         for name, ok, detail in checklist:
             print(f"    [{'OK' if ok else '--'}] {name:<26} {detail}")
     index += ["", "## Caveats", "",
+              "- Overall accuracy depends on the sample's composition. Check "
+              "`table_sample_composition`: a stratified sample contains hard "
+              "counterexamples (label contradicts the delivery ratio) that a "
+              "balanced draw almost never contains. Compare runs on the standard "
+              "sessions in `table_hard_case_split`.",
               "- Figure 8 splits by difficulty zone and by correct/incorrect. It is "
               "not an out-of-distribution evaluation: no held-out attack family "
               "exists in this dataset.",
@@ -1635,7 +1847,10 @@ def generate_paper_outputs(paths: Sequence[str], out_dir: Optional[str] = None,
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    ap.add_argument('files', nargs='+', help='results JSON files (globs allowed)')
+    ap.add_argument('files', nargs='*', help='results JSON files (globs allowed)')
+    ap.add_argument('--compare', nargs=2, metavar=('OLD', 'NEW'),
+                    help='explain the difference between two runs (sample '
+                         'composition, standard vs hard sessions, common sessions)')
     ap.add_argument('--out', default=None, help='output directory')
     ap.add_argument('--bootstrap', type=int, default=2000)
     ap.add_argument('--sensitivity-source', choices=('stated', 'composite'),
@@ -1649,6 +1864,13 @@ def main(argv=None):
                          'were run in parts (e.g. one model re-run on its own)')
     ap.add_argument('--quiet', action='store_true')
     a = ap.parse_args(argv)
+    if a.compare:
+        t = compare_runs(*a.compare)
+        if t and a.out:
+            t.write(a.out)
+        return 0 if t else 1
+    if not a.files:
+        ap.error('give results JSON files, or --compare OLD NEW')
     out = generate_paper_outputs(a.files, a.out, a.bootstrap, a.sensitivity_source,
                                  a.tau, verbose=not a.quiet, merge=a.merge)
     return 0 if out else 1

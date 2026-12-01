@@ -1,6 +1,6 @@
-# selftest_v33.py
+# selftest_v34.py
 """
-Offline correctness gate for V33. No GPU, no Ollama, no dataset, no models.
+Offline correctness gate for V34. No GPU, no Ollama, no dataset, no models.
 
 Why this exists
 ---------------
@@ -19,17 +19,17 @@ in the code and would have been caught in seconds:
 None of those needed a GPU to detect. This script asserts the behaviour of the
 decision path directly, with a scripted fake model, and runs in under a second.
 
-    python selftest_v33.py
+    python selftest_v34.py
 
 Exit code 0 means the decision path behaves as specified. It does NOT mean the
-models are healthy -- that is what healthcheck_v33.py measures. Run this first
+models are healthy -- that is what healthcheck_v34.py measures. Run this first
 (seconds), the healthcheck second (minutes), the study last (hours).
 """
 
 import sys, io, inspect, threading, contextlib
 import numpy as np
 
-import ev_ids_agent_v6_triple_llm_v33 as A
+import ev_ids_agent_v6_triple_llm_v34 as A
 
 PASS, FAIL = [], []
 
@@ -121,7 +121,7 @@ def parse(stage2, votes, *, repair_used=False, llm_error=False, ratio=1.0):
     stub = StubAgent()
     preds = {m: {'prediction': p, 'confidence': 0.6}
              for m, p in votes.items()}
-    return A.EVIDSAgentV6TripleLLMV33._parse_llm_response(
+    return A.EVIDSAgentV6TripleLLMV34._parse_llm_response(
         stub, stage2, "stage 1 text", preds, ratio, 2.0, 1,
         Counter(votes.values()), [], [], {}, "EASY_NORMAL",
         repair_used=repair_used, llm_error=llm_error)
@@ -129,8 +129,8 @@ def parse(stage2, votes, *, repair_used=False, llm_error=False, ratio=1.0):
 
 def _paper_metrics_checks():
     import inspect, json, math, os, tempfile
-    import paper_metrics_v33 as P
-    import simple_run_v6_triple_llm_v33 as R
+    import paper_metrics_v34 as P
+    import simple_run_v6_triple_llm_v34 as R
 
     # ── core metrics, hand-computed: TP=3 TN=4 FP=1 FN=2 ────────────────────
     m = P.binary_metrics([1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
@@ -173,7 +173,7 @@ def _paper_metrics_checks():
           P.apply_sensitivity(rows, 'conservative', 'composite'), [1, 0, 0, 0])
 
     # ── sensitivity option (b): the paper's A.4 sentence, nothing else ──────
-    base = A.EVIDSAgentV6TripleLLMV33.STAGE2_USER
+    base = A.EVIDSAgentV6TripleLLMV34.STAGE2_USER
     for level, detail in R.SENSITIVITY_DETAILS.items():
         q = R.sensitivity_stage2(level)
         check(f"{level}: the paper's sentence is added",
@@ -182,7 +182,7 @@ def _paper_metrics_checks():
               q.replace(f" Summarize the classification with {level} sensitivity, "
                         f"{detail}.", ""), base)
     check("building a sensitivity prompt does not alter the class attribute",
-          A.EVIDSAgentV6TripleLLMV33.STAGE2_USER, base)
+          A.EVIDSAgentV6TripleLLMV34.STAGE2_USER, base)
 
     # ── Table 9: the lambda sweep must reproduce the deployed retrieval ─────
     src = inspect.getsource(A.LongTermMemory.retrieve_similar)
@@ -364,7 +364,7 @@ def _paper_metrics_checks():
 
 def _retry_checks():
     """V33 transport: adaptive deadline and one retry, without Ollama."""
-    import ev_ids_agent_v6_triple_llm_v33 as A
+    import ev_ids_agent_v6_triple_llm_v34 as A
     A.RETRY_PAUSE_SEC = 0
 
     def client(script):
@@ -468,6 +468,127 @@ def _breaker_behaviour_checks(R):
     check("errors broken by answers never trip the breaker", len(rows), 20)
 
 
+def _hard_case_checks():
+    """V34: sample composition and the standard / hard split, on a replica of
+    the user's V33 Scenario A run (36 attacks, 51 standard normals, 13 normals
+    with an attack-like ratio)."""
+    import json, os, tempfile
+    import paper_metrics_v34 as P
+    import simple_run_v6_triple_llm_v34 as R
+    import pandas as pd
+
+    check("hard: a normal above 1.3 is hard", P.is_hard_case(1.6, 'Normal'), True)
+    check("hard: an attack in 0.8-1.2 is hard", P.is_hard_case(1.0, 'Malicious'), True)
+    check("hard: an attack above 1.3 is standard", P.is_hard_case(1.6, 'Malicious'), False)
+    check("hard: a normal in 0.8-1.2 is standard", P.is_hard_case(1.0, 1 == 0), False)
+    check("hard: band edges match the sampler (1.3 is not above 1.3)",
+          (P.is_hard_case(1.3, 'Normal'), P.is_hard_case(0.8, 1), P.is_hard_case(1.2, 1)),
+          (False, True, True))
+    check("hard: a missing ratio is never hard", P.is_hard_case(None, 'Normal'), False)
+
+    def row(i, truth, ratio, pred):
+        return {'index': i, 'ground_truth': truth, 'predicted': pred,
+                'correct': truth == pred, 'majority_vote': 'Normal',
+                'model_predictions': {m: {'prediction': 'Normal', 'confidence': 0.6}
+                                      for m in P.ML_ORDER},
+                'result': {'delivery_ratio': ratio, 'confidence': 0.8,
+                           'llm_confidence': 'high', 'difficulty_zone': 'X',
+                           'complexity': {}}}
+
+    def v33_like(hard=13, llama_hard_right=1, llama_missed=1):
+        rows_l, rows_q = [], []
+        i = 0
+        for k in range(36):                      # attacks, ratio 1.8
+            rows_l.append(row(i, 'Malicious', 1.8,
+                              'Normal' if k < llama_missed else 'Malicious'))
+            rows_q.append(row(i, 'Malicious', 1.8, 'Malicious')); i += 1
+        for k in range(64 - hard):               # standard normals, ratio 1.0
+            rows_l.append(row(i, 'Normal', 1.0, 'Normal'))
+            rows_q.append(row(i, 'Normal', 1.0, 'Normal')); i += 1
+        for k in range(hard):                    # hard normals, ratio 1.6
+            rows_l.append(row(i, 'Normal', 1.6,
+                              'Normal' if k < llama_hard_right else 'Malicious'))
+            rows_q.append(row(i, 'Normal', 1.6, 'Malicious')); i += 1
+        return {'version': 't', 'scenario': 'A', 'use_xai': True, 'sample_seed': 42,
+                'sensitivity': 'none', 'llms': {'llama': 'llama3:latest',
+                                                'qwen': 'qwen3.5:latest'},
+                'results_llama': rows_l, 'results_qwen': rows_q, 'results_glm': []}
+
+    run = P.Run('x.json', v33_like())
+    idx = run.common_indices()
+    comp = P.sample_composition(run, idx)
+    check("composition: the V33 replica has 13 hard counterexamples",
+          (comp['n'], comp['attacks'], comp['hard'], comp['standard']), (100, 36, 13, 87))
+    check("composition: the design is inferred for files without it",
+          comp['design'].startswith('stratified'), True)
+    systems, _ = P._models_on(run, idx)
+    t = P.table_hard_case_split(run, idx, systems)
+    by = {r[0]: r for r in t.rows}
+    check("split: Llama all-session accuracy is the reported 0.87",
+          by['Llama3 Agent'][1], '0.8700')
+    check("split: Llama on the 87 standard sessions is 86/87",
+          (by['Llama3 Agent'][3], by['Llama3 Agent'][4]), (87, P._fmt(86 / 87)))
+    check("split: Qwen is perfect on the standard sessions",
+          by['Qwen3.5 Agent'][4], '1.0000')
+    check("split: hard counterexamples are counted per system",
+          (by['Llama3 Agent'][10], by['Qwen3.5 Agent'][10],
+           by['Ratio rule (>1.3)'][10]), (1, 0, 0))
+
+    # A recorded hard set (V34 files) wins over the rounded ratio in the rows.
+    d = v33_like(); d['hard_indices'] = [99]; d['sampling_design'] = 'stratified'
+    r2 = P.Run('y.json', d)
+    check("composition: a recorded hard set is used as recorded",
+          P.sample_composition(r2, r2.common_indices())['hard'], 1)
+
+    # compare_runs: V32-like (no hard cases) vs V33-like (13) -- the drop is
+    # composition, and the standard rows say so.
+    ws = tempfile.mkdtemp(prefix='cmp_')
+    old, new = os.path.join(ws, 'old.json'), os.path.join(ws, 'new.json')
+    v32 = v33_like(hard=0, llama_hard_right=0, llama_missed=2)
+    json.dump(v32, open(old, 'w')); json.dump(v33_like(), open(new, 'w'))
+    with contextlib.redirect_stdout(io.StringIO()):
+        t = P.compare_runs(old, new)
+    rows = {r[0]: r for r in t.rows}
+    check("compare: hard counts of both runs are shown",
+          (rows['Hard counterexamples'][1], rows['Hard counterexamples'][2]), (0, 13))
+    check("compare: the composition difference is flagged",
+          any('NOT comparable' in n for n in t.notes), True)
+    check("compare: standard-session accuracy is reported for each run",
+          rows['Llama3: standard sessions'][2].startswith('0.989'), True)
+
+    # The runner uses THE SAME definition, and V34 sampling selects exactly the
+    # sessions V33 selected for the same inputs (only bookkeeping was added).
+    check("runner imports the single hard-case definition",
+          R.is_hard_case is P.is_hard_case, True)
+    import numpy as np
+    rng = np.random.RandomState(0)
+    n = 600
+    ratio = np.concatenate([rng.uniform(0.85, 1.15, 380), rng.uniform(1.4, 2.5, 200),
+                            rng.uniform(1.4, 2.0, 12), rng.uniform(0.85, 1.15, 8)])
+    label = np.concatenate([np.zeros(380), np.ones(200), np.zeros(12), np.ones(8)]).astype(int)
+    df = pd.DataFrame({'kWhDelivered': ratio * 10, 'kWhRequested': 10.0, 'label': label})
+    cmap = {'kWhDelivered': 'kWhDelivered', 'RequestedDemand': 'kWhRequested',
+            'label': 'label'}
+    test_idx = list(range(0, n, 2)) + list(range(581, n))
+    test_idx = sorted(set(test_idx))
+    answers = iter(['60', '2', '42'])
+    import builtins
+    real_input = builtins.input
+    builtins.input = lambda *a: next(answers)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            sel34, seed34, info = R.select_samples(df, test_idx, cmap)
+    finally:
+        builtins.input = real_input
+    check("sampling records its design and hard sessions",
+          (info['sampling_design'], len(info['hard_indices']) > 0,
+           set(info['hard_indices']) <= set(sel34)), ('stratified', True, True))
+    check("sampling records split and selection fingerprints",
+          (len(info['test_split_hash']), len(info['selected_hash'])), (10, 10))
+    # V33 -> V34 sampling equivalence was verified separately against the V33
+    # code in git (20 dataset/design/seed combinations, identical selections).
+
+
 def main():
     # 1 ── verdict formats
     for text, want in VERDICT_CASES:
@@ -568,7 +689,7 @@ def main():
               pol['repeat_penalty'] <= 1.15, True)
     # The repair read-out must outlast a model that reasons anyway.
     check("the repair budget survives an unrequested reasoning channel",
-          A.EVIDSAgentV6TripleLLMV33._repair_budget(None) >= 256, True)
+          A.EVIDSAgentV6TripleLLMV34._repair_budget(None) >= 256, True)
     # A repair that returns reasoning instead of one word must still be read.
     # Splicing the whole blob after "Prediction: " produced an unmatchable line,
     # so a repair that HAD concluded was recorded as a failure.
@@ -598,7 +719,7 @@ def main():
     for attr in ('detect', '_parse_llm_response', '_build_stage1_prompt',
                  '_get_system_prompt', '_repair_budget', 'seed_ltm_from_training'):
         check(f"agent.{attr} exists",
-              hasattr(A.EVIDSAgentV6TripleLLMV33, attr), True)
+              hasattr(A.EVIDSAgentV6TripleLLMV34, attr), True)
     for fn in ('make_llm_client', 'unload_ollama_model', 'extract_verdict',
                'extract_section', 'gen_policy_for', 'auto_train_models_v6',
                'get_column_mapping', 'classify_difficulty_zone'):
@@ -623,7 +744,7 @@ def main():
     #      measured contradiction-resolution, not the task, and it produced a
     #      misleading accuracy column for Llama and GLM.
     try:
-        import healthcheck_v33 as H
+        import healthcheck_v34 as H
 
         def tally(ratio):
             line = [l for l in H.evidence_for(ratio).split('\n')
@@ -716,16 +837,16 @@ def main():
         check("probe prompt is realistically sized",
               len(H.SYSTEM) + len(p) > 7000, True)
         check("healthcheck uses the framework's own system prompt",
-              H.SYSTEM == A.EVIDSAgentV6TripleLLMV33._get_system_prompt(None), True)
+              H.SYSTEM == A.EVIDSAgentV6TripleLLMV34._get_system_prompt(None), True)
         check("healthcheck uses the framework's own Stage 2 question",
-              H.STAGE2_QUESTION == A.EVIDSAgentV6TripleLLMV33.STAGE2_USER, True)
+              H.STAGE2_QUESTION == A.EVIDSAgentV6TripleLLMV34.STAGE2_USER, True)
     except Exception as e:
         FAIL.append(f"healthcheck import/probe failed: {e}")
 
     # 9 ── the runner imports what it says it imports
     try:
         import inspect
-        import simple_run_v6_triple_llm_v33 as R
+        import simple_run_v6_triple_llm_v34 as R
         for fn in ('preflight_gpu_residency', 'check_gpu_residency',
                    'verify_models_installed', 'calculate_metrics',
                    'run_classification', 'main'):
@@ -851,6 +972,14 @@ def main():
         FAIL.append(f"retry checks crashed: {type(e).__name__}: {e}\n"
                     + traceback.format_exc())
 
+    # 9c ── V34: sample composition, standard / hard split, run comparison.
+    try:
+        _hard_case_checks()
+    except Exception as e:
+        import traceback
+        FAIL.append(f"hard-case checks crashed: {type(e).__name__}: {e}\n"
+                    + traceback.format_exc())
+
     # 10 ── PAPER METRICS. Every number in the paper tables comes from here, so
     #       the core metrics are pinned to hand-computed values, and the
     #       experiment modes are checked against the pipeline they must not alter.
@@ -864,7 +993,7 @@ def main():
     # ── report ──────────────────────────────────────────────────────────────
     # Printed first so a stale copy is obvious before any result is read.
     print(f"\n{A.config_banner()}")
-    print(f"\n  V33 OFFLINE SELF-TEST")
+    print(f"\n  V34 OFFLINE SELF-TEST")
     print(f"  {'-'*66}")
     print(f"  passed : {len(PASS)}")
     print(f"  failed : {len(FAIL)}")
@@ -875,7 +1004,7 @@ def main():
         print(f"\n  Do NOT start a run. Fix these first.")
         return 1
     print(f"\n  The decision path behaves as specified.")
-    print(f"  Next: python healthcheck_v33.py   (minutes, needs Ollama)")
+    print(f"  Next: python healthcheck_v34.py   (minutes, needs Ollama)")
     return 0
 
 

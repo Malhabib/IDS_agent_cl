@@ -1,25 +1,25 @@
-# simple_run_v6_triple_llm_v33.py
+# simple_run_v6_triple_llm_v34.py
 """
-EV-IDS-Agent VERSION 6 - TRIPLE LLM V33 Runner
+EV-IDS-Agent VERSION 6 - TRIPLE LLM V34 Runner
 
 Pipeline, prompts, 7-step flow, scenarios (A/B/C/D) and the V23-style
-explainability output are UNCHANGED. V33 is V23 plus accumulated fixes.
+explainability output are UNCHANGED. V34 is V23 plus accumulated fixes.
 
 RUN REQUIREMENTS
     All files must sit in the SAME folder:
-        ev_ids_agent_v6_triple_llm_v33.py
-        simple_run_v6_triple_llm_v33.py
-        llm_eval_metrics_v33.py
-        paper_metrics_v33.py
-        selftest_v33.py  integration_test_v33.py  healthcheck_v33.py
+        ev_ids_agent_v6_triple_llm_v34.py
+        simple_run_v6_triple_llm_v34.py
+        llm_eval_metrics_v34.py
+        paper_metrics_v34.py
+        selftest_v34.py  integration_test_v34.py  healthcheck_v34.py
     pip install shap lime ollama requests scikit-learn pandas numpy matplotlib
     Edit DATA_PATH in main() to point at your CSV.
 
 RUN THE GATES FIRST — IN THIS ORDER
-    python selftest_v33.py           seconds, no GPU
-    python integration_test_v33.py   ~1 minute, no GPU
-    python healthcheck_v33.py --n 50 minutes, needs Ollama
-    python simple_run_v6_triple_llm_v33.py
+    python selftest_v34.py           seconds, no GPU
+    python integration_test_v34.py   ~1 minute, no GPU
+    python healthcheck_v34.py --n 50 minutes, needs Ollama
+    python simple_run_v6_triple_llm_v34.py
 
   Each gate must exit 0 before the next is worth running. The first two need
   neither Ollama nor your dataset; the third measures the real per-session cost
@@ -61,19 +61,20 @@ from datetime import datetime
 from collections import Counter, OrderedDict
 from typing import Tuple
 from sklearn.metrics import confusion_matrix
-from llm_eval_metrics_v33 import (
+from llm_eval_metrics_v34 import (
     wilson_ci, mcnemar_test, cohens_kappa, expected_calibration_error,
     format_compliance, xai_faithfulness, temperature_table,
     ratio_oracle_predictions, llm_error_rate, answered_only,
 )
-from ev_ids_agent_v6_triple_llm_v33 import (
-    make_llm_client, EVIDSAgentV6TripleLLMV33, build_xai_store,
+from ev_ids_agent_v6_triple_llm_v34 import (
+    make_llm_client, EVIDSAgentV6TripleLLMV34, build_xai_store,
     unload_ollama_model,
     auto_train_models_v6, get_column_mapping, classify_difficulty_zone,
     parse_datetime_to_timestamp, SHAP_AVAILABLE, LIME_AVAILABLE,
     NUM_CTX, min_viable_num_ctx, _env_num, LLM_TEMPERATURE
 )
-from paper_metrics_v33 import generate_paper_outputs, COMPLETE_FRACTION
+from paper_metrics_v34 import (generate_paper_outputs, COMPLETE_FRACTION,
+                               is_hard_case, compare_runs, load_runs)
 
 PRINT_LOCK = threading.Lock()
 
@@ -348,9 +349,11 @@ def select_samples(df, test_indices, cmap, seed=42):
     test_df['_zone']  = ratio.apply(
         lambda r: classify_difficulty_zone(r) if pd.notna(r) else 'UNKNOWN')
 
-    # Hard cases = label contradicts the ratio band
-    hard = test_df[((test_df['_ratio'] > 1.3) & (test_df['label'] == 0)) |
-                   ((test_df['_ratio'].between(0.8, 1.2)) & (test_df['label'] == 1))]
+    # Hard cases = label contradicts the ratio band. One definition, shared
+    # with the paper metrics (paper_metrics_v34.is_hard_case), so the sessions
+    # forced in here are exactly the ones the report splits out.
+    hard_mask = [is_hard_case(r, int(l)) for r, l in zip(test_df['_ratio'], test_df['label'])]
+    hard = test_df[hard_mask]
 
     print(f"\nTest set: {len(test_df)} samples")
     print(f"  HARD counterexamples available (label contradicts ratio band): {len(hard)}")
@@ -370,11 +373,18 @@ def select_samples(df, test_indices, cmap, seed=42):
         except ValueError:
             pass
 
-    print("""
-  SAMPLING DESIGN
-    1) balanced   — class-proportional random draw (previous behaviour)
-    2) stratified — same, but force-includes the hard counterexamples
-                    (RECOMMENDED for publishable, discriminative results)
+    n_hard_would = min(len(hard), max(1, int(round(n * 0.20)))) if len(hard) else 0
+    print(f"""
+  SAMPLING DESIGN — this decides what the headline accuracy means.
+    1) balanced   — class-proportional random draw. Contains almost no hard
+                    counterexamples, so every strong model scores close to 100%.
+    2) stratified — the same draw plus {n_hard_would} hard counterexamples (normals whose
+                    delivery ratio looks like an attack, and vice versa). Overall
+                    accuracy is LOWER by design; the report splits it into
+                    standard sessions and hard counterexamples.
+  Runs are only comparable on overall accuracy if they use the same design,
+  seed and train/test split. Every report shows the standard-session numbers,
+  which are comparable across designs.
 """)
     design = input("  Design (1/2) [2]: ").strip() or "2"
 
@@ -417,7 +427,28 @@ def select_samples(df, test_indices, cmap, seed=42):
             mal_df.sample(n=min(nm, len(mal_df)), random_state=seed),
         ]).sample(frac=1, random_state=seed)
         print(f"  Selected {len(sel)} samples ({nn}N, {nm}M) [balanced]")
-    return sel.index.tolist(), seed
+    selected = sel.index.tolist()
+    hard_set = set(hard.index.tolist())
+    info = {
+        'sampling_design':          'stratified' if (design == "2" and len(hard) > 0)
+                                    else 'balanced',
+        'hard_indices':             [i for i in selected if i in hard_set],
+        'hard_available_in_test':   len(hard),
+        'test_split_size':          len(test_df),
+        # Fingerprints: two runs evaluated the same sessions only if these match.
+        'test_split_hash':          _index_hash(test_df.index),
+        'selected_hash':            _index_hash(selected),
+    }
+    print(f"  Sample: {len(selected)} sessions, {len(info['hard_indices'])} hard "
+          f"counterexamples, design {info['sampling_design']}, seed {seed}, "
+          f"selection {info['selected_hash']}")
+    return selected, seed, info
+
+
+def _index_hash(indices) -> str:
+    import hashlib
+    return hashlib.sha256(",".join(str(int(i)) for i in sorted(indices)).encode()
+                          ).hexdigest()[:10]
 
 
 def _classify_one(agent, idx, gt):
@@ -552,7 +583,7 @@ def run_classification(agent, emoji, label, selected, df, workers=1, confirm=Tru
             if aborted:
                 print(f"\n  [CIRCUIT BREAKER] {label} stopped after {done} of "
                       f"{total} sessions.\n    {aborted}")
-                print(f"    Run 'python healthcheck_v33.py' to confirm the cause "
+                print(f"    Run 'python healthcheck_v34.py' to confirm the cause "
                       f"before retrying.")
                 break
     else:
@@ -580,7 +611,7 @@ def run_classification(agent, emoji, label, selected, df, workers=1, confirm=Tru
                         print(f"\n  [CIRCUIT BREAKER] {label} stopping after "
                               f"{done} of {total} sessions.\n    {aborted}")
                         print(f"    Cancelling queued sessions. Run 'python "
-                              f"healthcheck_v33.py' to confirm the cause.")
+                              f"healthcheck_v34.py' to confirm the cause.")
                         for f in futs:
                             f.cancel()
                         break
@@ -642,7 +673,7 @@ def generate_confusion_heatmaps(results_dict, output_dir):
     # list, and pairing them positionally crashed confusion_matrix.
     panel_gt = {name: ground_truths for name in all_models_data}
     for llm_name, results in results_dict.items():
-        key = f"{llm_name} Agent (V33)"
+        key = f"{llm_name} Agent (V34)"
         all_models_data[key] = [r['predicted'] for r in results]
         panel_gt[key] = [r['ground_truth'] for r in results]
 
@@ -650,7 +681,7 @@ def generate_confusion_heatmaps(results_dict, output_dir):
     cols = 4
     rows = (n_models + cols - 1) // cols
     fig, axes = plt.subplots(rows, cols, figsize=(cols * 4, rows * 3.5))
-    fig.suptitle('Confusion Matrices — V33 (SHAP+LIME, always-classify)',
+    fig.suptitle('Confusion Matrices — V34 (SHAP+LIME, always-classify)',
                  fontsize=14, fontweight='bold', y=1.02)
     axes_flat = axes.flatten() if n_models > 1 else [axes]
 
@@ -685,7 +716,7 @@ def generate_confusion_heatmaps(results_dict, output_dir):
     for idx in range(len(all_models_data), len(axes_flat)):
         axes_flat[idx].set_visible(False)
     plt.tight_layout()
-    path = os.path.join(output_dir, 'confusion_matrices_v33.png')
+    path = os.path.join(output_dir, 'confusion_matrices_v34.png')
     fig.savefig(path, dpi=150, bbox_inches='tight')
     plt.close()
     print(f"  Saved: {path}")
@@ -748,7 +779,7 @@ def print_triple_comparison(results_llama, results_qwen, results_glm, output_dir
                 "SCENARIO C" if mem_on else "SCENARIO D")
 
     print(f"\n{'='*160}")
-    print(f"TRIPLE LLM COMPARISON — VERSION 6 V33 (SHAP+LIME, always-classify) | {sc_label}")
+    print(f"TRIPLE LLM COMPARISON — VERSION 6 V34 (SHAP+LIME, always-classify) | {sc_label}")
     print(f"{'='*160}")
     xai_on = results_llama[0]['result'].get('xai_enabled', True) if results_llama else True
     print(f"  SHAP: {'ON' if SHAP_AVAILABLE else 'OFF'}  |  "
@@ -781,7 +812,7 @@ def print_triple_comparison(results_llama, results_qwen, results_glm, output_dir
         if stopped:
             print(f"  {', '.join(stopped)} did not complete the run and must not be")
             print(f"  reported alongside the others. It stopped because its backend")
-            print(f"  stopped answering; run 'python healthcheck_v33.py' for the cause.")
+            print(f"  stopped answering; run 'python healthcheck_v34.py' for the cause.")
 
     ground_truths = _ground_truths(results_llama)
     llama_preds   = {n: [r['model_predictions'].get(n, {}).get('prediction', 'Normal')
@@ -822,7 +853,7 @@ def print_triple_comparison(results_llama, results_qwen, results_glm, output_dir
         print(f"  decided by any model. Their labels come from the ML majority, so")
         print(f"  the accuracy tables below mix model behaviour with transport")
         print(f"  failure. Two runs with different error counts will disagree even")
-        print(f"  at temperature 0. Fix the environment (healthcheck_v33.py) and")
+        print(f"  at temperature 0. Fix the environment (healthcheck_v34.py) and")
         print(f"  re-run before drawing any conclusion from these numbers.")
 
     # V23-COMPARABLE METRIC ----------------------------------------------------
@@ -880,9 +911,9 @@ def print_triple_comparison(results_llama, results_qwen, results_glm, output_dir
           f"{m['recall']:>6.4f} | {m['f1']:>6.4f} | {'—':>8} | "
           f"{len(results_llama):>5}")
     for llm_name, metrics, results in [
-            ('Llama Agent V33', llama_m['IDS_Agent'], results_llama),
-            ('Qwen Agent V33',  qwen_m['IDS_Agent'],  results_qwen),
-            ('GLM Agent V33',   glm_m['IDS_Agent'],   results_glm)]:
+            ('Llama Agent V34', llama_m['IDS_Agent'], results_llama),
+            ('Qwen Agent V34',  qwen_m['IDS_Agent'],  results_qwen),
+            ('GLM Agent V34',   glm_m['IDS_Agent'],   results_glm)]:
         m    = metrics
         n_fb = sum(1 for r in results if r['result'].get('used_fallback'))
         print(f"{llm_name:<20} | {m['tp']:>4} | {m['tn']:>4} | {m['fp']:>4} | {m['fn']:>4} | "
@@ -1006,7 +1037,7 @@ def print_triple_comparison(results_llama, results_qwen, results_glm, output_dir
 
     # COMPLEXITY
     print(f"\n{'='*120}")
-    print(f"COMPLEXITY (V33: bounded generation + shared XAI)")
+    print(f"COMPLEXITY (V34: bounded generation + shared XAI)")
     print(f"{'='*120}")
     print(f"\n  {'Metric':<28} | {'Llama':>10} | {'Qwen':>10} | {'GLM':>10}")
     print(f"  {'-'*65}")
@@ -1126,13 +1157,13 @@ def print_triple_comparison(results_llama, results_qwen, results_glm, output_dir
 
     # FINAL RANKINGS
     print(f"\n{'='*120}")
-    print(f"FINAL RANKINGS | {sc_label} | V33 (SHAP+LIME, always-classify)")
+    print(f"FINAL RANKINGS | {sc_label} | V34 (SHAP+LIME, always-classify)")
     print(f"{'='*120}")
     best_ml_name = max(ml_names, key=lambda m: llama_m[m]['accuracy'])
     all_ranked   = sorted([
-        ('GLM Agent V33',      glm_m['IDS_Agent']['accuracy']),
-        ('Qwen Agent V33',     qwen_m['IDS_Agent']['accuracy']),
-        ('Llama Agent V33',    llama_m['IDS_Agent']['accuracy']),
+        ('GLM Agent V34',      glm_m['IDS_Agent']['accuracy']),
+        ('Qwen Agent V34',     qwen_m['IDS_Agent']['accuracy']),
+        ('Llama Agent V34',    llama_m['IDS_Agent']['accuracy']),
         ('Majority Vote',      llama_m['Majority_Vote']['accuracy']),
         (best_ml_name,         llama_m[best_ml_name]['accuracy']),
     ], key=lambda x: x[1], reverse=True)
@@ -1163,7 +1194,7 @@ def run_temperature_sweep(config, backend, base_url, scenario_tag,
                 unload_ollama_model(model_name, base_url)
             print(f"\n--- {slot} @ temperature={t} ---")
             client = make_llm_client(backend, model_name, base_url, temperature=t)
-            agent  = EVIDSAgentV6TripleLLMV33(
+            agent  = EVIDSAgentV6TripleLLMV34(
                 config, client, use_knowledge=use_knowledge, use_memory=use_memory,
                 scenario_tag=f"{scenario_tag}_{slot}_T{t}",
                 xai_store=shared_store, verbose=False, print_lock=PRINT_LOCK,
@@ -1205,7 +1236,7 @@ def run_temperature_sweep(config, backend, base_url, scenario_tag,
 # PAPER EXPERIMENT MODES (opt-in; the default run never reaches this code)
 # ══════════════════════════════════════════════════════════════════════════════
 # Both modes change behaviour on the agent INSTANCE only. The agent module is
-# not edited, and a standard run is byte-for-byte the V33 pipeline.
+# not edited, and a standard run is byte-for-byte the V34 pipeline.
 
 # IDS-Agent paper, Appendix A.4: "We adjust the detection sensitivity by
 # prompting the core LLM with 'Summarize the classification with {sensitivity}
@@ -1225,8 +1256,8 @@ PAPER_LAMBDAS = [(0.1, 0.9), (0.5, 0.5), (0.9, 0.1), AGENT_LTM_LAMBDA]
 
 
 def sensitivity_stage2(level: str) -> str:
-    """The V33 Stage 2 question with the paper's sensitivity sentence added."""
-    base = EVIDSAgentV6TripleLLMV33.STAGE2_USER
+    """The V34 Stage 2 question with the paper's sensitivity sentence added."""
+    base = EVIDSAgentV6TripleLLMV34.STAGE2_USER
     first, rest = base.split('\n', 1)
     return (f"{first} Summarize the classification with {level} sensitivity, "
             f"{SENSITIVITY_DETAILS[level]}.\n{rest}")
@@ -1295,7 +1326,7 @@ def run_paper_sweep(kind, settings, slots, config, backend, base_url, scenario_t
                     model_ids, results_dir, sc_k, train_indices, base_meta):
     """
     One full classification per (model, setting), each saved as its own results
-    JSON so paper_metrics_v33 can group them into Table 8 (b) or Table 9.
+    JSON so paper_metrics_v34 can group them into Table 8 (b) or Table 9.
 
     kind = 'sensitivity'  settings are levels: aggressive / balanced / conservative
     kind = 'lambda'       settings are (lambda1, lambda2) pairs
@@ -1311,7 +1342,7 @@ def run_paper_sweep(kind, settings, slots, config, backend, base_url, scenario_t
             label = (f"{slot.upper()} sensitivity={setting}" if kind == 'sensitivity'
                      else f"{slot.upper()} lambda1={setting[0]:g} lambda2={setting[1]:g}")
             client = make_llm_client(backend, model_name, base_url)
-            agent  = EVIDSAgentV6TripleLLMV33(
+            agent  = EVIDSAgentV6TripleLLMV34(
                 config, client, use_knowledge=use_knowledge, use_memory=use_memory,
                 scenario_tag=f"{scenario_tag}_{slot}_{kind}",
                 xai_store=shared_store, verbose=True, print_lock=PRINT_LOCK,
@@ -1345,7 +1376,7 @@ def run_paper_sweep(kind, settings, slots, config, backend, base_url, scenario_t
             ts   = datetime.now().strftime("%Y%m%d_%H%M%S")
             tag  = setting if kind == 'sensitivity' else f"lam{setting[0]:g}-{setting[1]:g}"
             path = os.path.join(results_dir,
-                                f"triple_llm_v6_v33_{scenario_tag}_{kind}_{slot}_{tag}_{ts}.json")
+                                f"triple_llm_v6_v34_{scenario_tag}_{kind}_{slot}_{tag}_{ts}.json")
             try:
                 with open(path, 'w') as f:
                     json.dump(make_json_serializable(meta), f, indent=2)
@@ -1359,12 +1390,12 @@ def run_paper_sweep(kind, settings, slots, config, backend, base_url, scenario_t
 def main():
     print(f"""
 ========================================================================
-  EV-IDS-Agent VERSION 6 — TRIPLE LLM COMPARISON V33
+  EV-IDS-Agent VERSION 6 — TRIPLE LLM COMPARISON V34
   (built on V23 — same idea, objective, flow and prompts)
 
   Llama3 | Qwen3.5 | GLM-4.7-Flash
 
-  V33 = V23 pipeline + accumulated fixes:
+  V34 = V23 pipeline + accumulated fixes:
   - SHAP/LIME direction convention CORRECTED: attributions are taken against
     the Attack class, so "+ = toward Attack" is literally true. Previously
     every model predicting Normal had its direction inverted in the prompt,
@@ -1479,7 +1510,7 @@ XAI (SHAP + LIME) — ABLATION SWITCH
     # A substitution, if one is genuinely necessary, is a documented deviation
     # to be reported in the write-up, not a default.
     #
-    # Measured loaded footprints (see healthcheck_v33.py and vram_footprints.json):
+    # Measured loaded footprints (see healthcheck_v34.py and vram_footprints.json):
     #                     @num_ctx 8192   @num_ctx 6144
     #   llama3                  5.5 GB          5.2 GB
     #   qwen3.5                 5.8 GB          5.8 GB
@@ -1563,7 +1594,7 @@ XAI (SHAP + LIME) — ABLATION SWITCH
   Parallel slots share one KV cache: each worker gets a fraction of
   num_ctx, generation is starved, and calls run past the deadline.
   Use 1 unless you have verified the granted context at your worker
-  count with healthcheck_v33.py.""")
+  count with healthcheck_v34.py.""")
         try:
             workers = int(input("Parallel workers (1=sequential, 2-8) [1]: ").strip() or "1")
         except ValueError:
@@ -1584,7 +1615,7 @@ XAI (SHAP + LIME) — ABLATION SWITCH
                   "         Stage 2 generation budget to its 128-token floor, which is\n"
                   "         what produced GLM's empty answers and made two runs of\n"
                   "         identical code at temperature 0 disagree. Check the\n"
-                  "         'granted context' line in healthcheck_v33.py output at the\n"
+                  "         'granted context' line in healthcheck_v34.py output at the\n"
                   "         worker count you intend to use before trusting the results.")
             if input(f"  Type 'yes' to run with {workers} workers anyway: ")\
                     .strip().lower() != 'yes':
@@ -1732,7 +1763,7 @@ RUN MODE
                 print("  Aborted. Free VRAM and re-run.")
                 return
         print("\n  Before a long run, measure the cost first:")
-        print("      python healthcheck_v33.py --n <sample size>")
+        print("      python healthcheck_v34.py --n <sample size>")
         print("  It exercises the full two-stage pipeline on six unambiguous")
         print("  sessions per model and projects the total hours.")
 
@@ -1743,7 +1774,7 @@ RUN MODE
         print(f"\nModel error: {e}")
         return
 
-    selected, sample_seed = select_samples(df, test_indices, cmap)
+    selected, sample_seed, sample_info = select_samples(df, test_indices, cmap)
     scenario_tag = f"{scenario_tag}_seed{sample_seed}"
     config = {
         'data_path':           DATA_PATH,
@@ -1757,7 +1788,7 @@ RUN MODE
     # SHARED XAI STORE — SHAP/LIME computed once per sample for all 3 LLMs.
     # Build it from a throwaway agent's models/scaler (same pickles).
     print(f"\nBuilding shared XAI store (compute-once, disk-cached)...")
-    bootstrap = EVIDSAgentV6TripleLLMV33(config,
+    bootstrap = EVIDSAgentV6TripleLLMV34(config,
                     llm_client=type('Null', (), {'model_name': 'none'})(),
                     use_knowledge=False, use_memory=False,
                     scenario_tag='bootstrap', xai_store=None, verbose=False)
@@ -1765,7 +1796,7 @@ RUN MODE
 
     def make_agent(model_name):
         client = make_llm_client(backend, model_name, base_url)  # default temp
-        return EVIDSAgentV6TripleLLMV33(
+        return EVIDSAgentV6TripleLLMV34(
             config, client,
             use_knowledge=use_knowledge, use_memory=use_memory,
             scenario_tag=f"{scenario_tag}_{model_name.split(':')[0]}",
@@ -1776,7 +1807,7 @@ RUN MODE
     # Run metadata. Recorded so the paper metrics can group runs into seed,
     # ablation, sensitivity and lambda tables without parsing file names.
     base_meta = {
-        'version':       '6_triple_llm_v33',
+        'version':       '6_triple_llm_v34',
         'scenario':      scenario_tag,
         'backend':       backend,
         'workers':       workers,
@@ -1784,6 +1815,7 @@ RUN MODE
         'use_memory':    use_memory,
         'use_xai':       use_xai,
         'sample_seed':   sample_seed,
+        **sample_info,
         'shap_used':     SHAP_AVAILABLE,
         'lime_used':     LIME_AVAILABLE,
         'description':   f'Scenario {choice}: {sc["desc"]}',
@@ -1819,7 +1851,7 @@ RUN MODE
     # other two. Hours of GPU time were lost that way on a 200-sample run. The
     # raw results are now on disk before any analysis touches them.
     ts           = datetime.now().strftime("%Y%m%d_%H%M%S")
-    results_file = os.path.join(results_dir, f"triple_llm_v6_v33_{scenario_tag}_{ts}.json")
+    results_file = os.path.join(results_dir, f"triple_llm_v6_v34_{scenario_tag}_{ts}.json")
     saved = False
     try:
         with open(results_file, 'w') as f:
@@ -1868,8 +1900,10 @@ RUN MODE
             train_indices, base_meta)
 
     if paper_inputs:
-        _write_paper_outputs(paper_inputs, results_dir)
-    print(f"\nTRIPLE LLM V33 SCENARIO {choice} COMPLETE!\n")
+        out = _write_paper_outputs(paper_inputs, results_dir)
+        if saved:
+            _compare_with_previous(results_file, results_dir, out)
+    print(f"\nTRIPLE LLM V34 SCENARIO {choice} COMPLETE!\n")
 
 
 def run_paper_experiments(slot, n, lambdas, main_rows, config, backend, base_url,
@@ -1926,7 +1960,7 @@ def _reference_lambda_file(slot, main_rows, sel, results_dir, scenario_tag, base
                  'results_llama': [], 'results_glm': [], 'results_qwen': []})
     meta[f'results_{slot}'] = rows
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    path = os.path.join(results_dir, f"triple_llm_v6_v33_{scenario_tag}_lambda_{slot}_"
+    path = os.path.join(results_dir, f"triple_llm_v6_v34_{scenario_tag}_lambda_{slot}_"
                                      f"lam{AGENT_LTM_LAMBDA[0]:g}-{AGENT_LTM_LAMBDA[1]:g}"
                                      f"_from_main_{ts}.json")
     with open(path, 'w') as f:
@@ -1939,7 +1973,7 @@ def _write_paper_outputs(files, results_dir, merge=False):
     """
     Paper tables and figures for this run. Never allowed to fail the run: the
     results JSON is already on disk, and the same outputs can be regenerated
-    later with  python paper_metrics_v33.py <results json files>.
+    later with  python paper_metrics_v34.py <results json files>.
     """
     print(f"\n{'='*120}\nPAPER TABLES AND FIGURES\n{'='*120}")
     try:
@@ -1949,12 +1983,56 @@ def _write_paper_outputs(files, results_dir, merge=False):
             merge=merge)
         if out:
             print(f"  Index of every table and figure: {os.path.join(out, 'README.md')}")
+        return out
     except Exception:
         import traceback
         print("  [PAPER METRICS ERROR] The results are saved; regenerate with:")
-        print(f"      python paper_metrics_v33.py {' '.join(files)}"
+        print(f"      python paper_metrics_v34.py {' '.join(files)}"
               + (" --merge" if merge else ""))
         traceback.print_exc()
+
+
+def _previous_run(results_file, results_dir):
+    """The most recent earlier standard run of the same scenario and XAI
+    setting, from this or an earlier version; None if there is none."""
+    import glob
+    try:
+        this = load_runs([results_file])[0][0]
+    except Exception:
+        return None
+    cands = [p for p in glob.glob(os.path.join(results_dir, 'triple_llm_v6_v*.json'))
+             if os.path.abspath(p) != os.path.abspath(results_file)
+             and not any(k in os.path.basename(p) for k in ('_lambda_', '_sens', 'sweep',
+                                                           '_temp'))]
+    cands.sort(key=os.path.getmtime, reverse=True)
+    for p in cands[:8]:
+        try:
+            runs, _ = load_runs([p])
+        except Exception:
+            continue
+        if runs and runs[0].is_standard and runs[0].agents and \
+                runs[0].letter == this.letter and runs[0].xai == this.xai:
+            return p
+    return None
+
+
+def _compare_with_previous(results_file, results_dir, out_dir):
+    """
+    Compare this run with the previous run of the same scenario, automatically.
+    A lower headline number from a sample with more hard counterexamples is
+    not a regression; this says so at the end of the run instead of leaving
+    two incomparable numbers side by side.
+    """
+    try:
+        prev = _previous_run(results_file, results_dir)
+        if not prev:
+            return
+        print(f"\n{'='*120}\nCOMPARISON WITH THE PREVIOUS RUN\n{'='*120}")
+        t = compare_runs(prev, results_file)
+        if t and out_dir:
+            t.write(os.path.join(out_dir, 'comparison'))
+    except Exception as e:
+        print(f"  [comparison skipped] {e}")
 
 
 if __name__ == "__main__":
