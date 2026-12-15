@@ -983,6 +983,27 @@ def table_sample_composition(run: Run, idx) -> Table:
                   "(table_hard_case_split) otherwise."])
 
 
+SETUP_KEYS = [('llms', 'LLM models'), ('scenario', 'Scenario'), ('description', 'Description'),
+              ('use_knowledge', 'Knowledge (RAG)'), ('use_memory', 'Long-term memory'),
+              ('use_xai', 'XAI in prompt'), ('shap_used', 'SHAP available'),
+              ('lime_used', 'LIME available'), ('temperature', 'Decoding temperature'),
+              ('self_consistency_k', 'Self-consistency k'), ('ltm_lambda', 'LTM lambda'),
+              ('sample_seed', 'Sampling seed'), ('sampling_design', 'Sampling design'),
+              ('test_split_size', 'Test split size'), ('backend', 'Inference backend'),
+              ('version', 'Framework version')]
+
+
+def table_run_setup(run: Run) -> Table:
+    """The run's recorded configuration, for the Experimental-setup text."""
+    rows = []
+    for key, label in SETUP_KEYS:
+        if key in run.meta and run.meta[key] is not None:
+            v = run.meta[key]
+            rows.append([label, json.dumps(v) if isinstance(v, (dict, list, bool)) else str(v)])
+    return Table('table_run_setup', f"Recorded configuration of the run, Scenario {run.letter}",
+                 ['Setting', 'Value'], rows)
+
+
 def table_hard_case_split(run: Run, idx, systems) -> Table:
     """
     Every system on ALL sessions, on the STANDARD sessions and on the HARD
@@ -1647,7 +1668,7 @@ def analyse_run(run: Run, out_dir: str, n_boot: int, source: str, tau: float,
             print(f"  Overall accuracy includes the {comp['hard']} hard counterexamples; "
                   f"compare with other runs on the standard sessions "
                   f"(table_hard_case_split).")
-    tables = [table_sample_composition(run, idx),
+    tables = [table_run_setup(run), table_sample_composition(run, idx),
               table_per_class_f1(run, idx, systems),
               table_detection(run, idx, systems, n_boot),
               table_hard_case_split(run, idx, systems),

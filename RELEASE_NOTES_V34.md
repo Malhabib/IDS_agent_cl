@@ -241,10 +241,45 @@ The deck follows the same rules.
 both runs, each with a compiled preview. The matching decks and Overleaf zips
 are in `presentation/`.
 
+### 6e. Experimental setup and performance evaluation (build 2026-12-15f)
+
+`make_results_section_v34.py` also writes `setup.tex`: a section "Experimental
+setup and evaluation" with two subsections.
+
+- **Experimental setup** covers:
+  - the data and its four features, and why the delivery ratio is withheld from
+    the classifiers;
+  - the train/test split and the evaluation sample: design, seed, hard
+    counterexamples and difficulty zones;
+  - the seven classifiers, listed in a configuration table read from the code;
+  - SHAP and LIME;
+  - knowledge and memory: the retrieval score, the seeding, and the fact that
+    memory stores only correctly classified sessions (stated as simulated
+    analyst confirmation);
+  - the LLM agents and the two-stage prompting, follow-up question, ML fallback
+    and self-consistency;
+  - scenarios, baselines, additional experiments, and the environment.
+- **Performance evaluation** covers:
+  - the protocol and the metric equations (accuracy, precision, DR, FAR, F1,
+    MCC);
+  - macro-F1, balanced accuracy, ROC-AUC and PR-AUC;
+  - the bootstrap intervals, the exact McNemar test, and Cohen's and Fleiss'
+    kappa;
+  - ECE (with its equation), Brier score, risk-coverage and AURC;
+  - the sensitivity, memory-weight and temperature evaluations;
+  - cost, provenance and explanation measures.
+- **Inputs you add:** method facts are read from the agent code, and the run's
+  configuration from the new `table_run_setup`. Facts only you know are left
+  as `% TODO` comments: the dataset citation and how attacks were labelled,
+  and the hardware. `--hardware "..."` and `--train-ratio 0.4` fill in the
+  hardware and the split.
+- The Results section now opens by referring to this section instead of
+  repeating it.
+
 ### 7. Run order
 
 ```
-python selftest_v34.py              # fingerprint dd5c096b, 255 passed
+python selftest_v34.py              # fingerprint dd5c096b, 256 passed
 python integration_test_v34.py      # 41 passed
 python healthcheck_v34.py --n 100
 python simple_run_v6_triple_llm_v34.py   # ends with paper tables, deck and Results section

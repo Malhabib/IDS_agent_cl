@@ -1,0 +1,25 @@
+\begin{table*}[tp]
+\centering
+\caption{Configuration of the seven classifiers (scikit-learn; settings other than the random seed) and of the LLM agents.}
+\label{tab:config}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llp{0.55\textwidth}@{}}
+\toprule
+Component & Implementation & Settings \\
+\midrule
+RF & \texttt{RandomForestClassifier} & \texttt{n\_estimators=10, max\_depth=1, min\_samples\_split=10, class\_weight='balanced'} \\
+LR & \texttt{LogisticRegression} & \texttt{max\_iter=1, C=0.09, class\_weight='balanced'} \\
+KNN & \texttt{KNeighborsClassifier} & \texttt{n\_neighbors=100, weights='distance'} \\
+MLP & \texttt{MLPClassifier} & \texttt{hidden\_layer\_sizes=(4, 8), max\_iter=1, alpha=0.9} \\
+DT & \texttt{DecisionTreeClassifier} & \texttt{max\_depth=1, min\_samples\_split=2, class\_weight='balanced'} \\
+SVC & \texttt{SVC} & \texttt{C=0.005, probability=False, class\_weight='balanced'} \\
+GB & \texttt{GradientBoostingClassifier} & \texttt{n\_estimators=5, max\_depth=1, learning\_rate=0.009} \\
+\midrule
+Llama3 & \texttt{llama3:latest} & max.\ output 2048 tokens, repeat penalty 1.15, no reasoning channel \\
+Qwen3.5 & \texttt{qwen3.5:latest} & max.\ output 3072 tokens, repeat penalty 1.1, reasoning channel in Stage 1 \\
+GLM-4.7-flash & \texttt{glm-4.7-flash:latest} & max.\ output 4096 tokens, repeat penalty 1.05, reasoning channel in Stage 1 \\
+All agents & Ollama, local & temperature 0.0, context window 8192 tokens, Stage 2 answer channel only \\
+\bottomrule
+\end{tabular}
+\end{table*}

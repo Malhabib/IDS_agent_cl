@@ -580,8 +580,14 @@ def _hard_case_checks():
           (len(figs) >= 6, len(tabs) >= 3, len(figs) > len(tabs)), (True, True, True))
     refs = set(re.findall(r'\\ref\{([^}]+)\}', body))
     labels = set(re.findall(r'\\label\{([^}]+)\}', body))
-    for t in tabs:
+    setup_tex = os.path.join(rs_out, 'setup.tex')
+    for t in tabs + ([setup_tex] if os.path.exists(setup_tex) else []):
         labels |= set(re.findall(r'\\label\{([^}]+)\}', open(t, encoding='utf-8').read()))
+    if os.path.exists(setup_tex):
+        refs |= set(re.findall(r'\\ref\{([^}]+)\}', open(setup_tex, encoding='utf-8').read()))
+    check("results section: setup.tex (setup and evaluation) is written",
+          os.path.exists(setup_tex) and 'sec:evaluation' in open(setup_tex, encoding='utf-8').read(),
+          True)
     check("results section: every reference has a label", sorted(refs - labels), [])
     check("results section: every figure and table is cited in the text",
           sorted(l for l in labels if l.startswith(('fig:', 'tab:')) and l not in refs), [])

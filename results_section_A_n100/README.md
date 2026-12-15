@@ -6,6 +6,8 @@ To use it in the paper, copy this folder next to the paper's `.tex` file and wri
 
 Packages: `graphicx`, `booktabs` (and `amsmath`).
 
+`setup.tex` holds the Experimental setup and Performance evaluation subsections; put `\input{results_section/setup}` before the results. Lines starting with `% TODO` in it need your input (dataset citation, hardware).
+
 To preview the section alone: `pdflatex main.tex` twice.
 
 Figures (9): fig_agreement_calibration.pdf, fig_confusion.pdf, fig_detection.pdf, fig_lambda.pdf, fig_provenance.pdf, fig_sensitivity.pdf, fig_split.pdf, fig_temperature.pdf, fig_zones.pdf

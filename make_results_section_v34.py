@@ -1083,44 +1083,10 @@ class Section:
             return "$p < 0.001$" if max(ps) < 0.001 else f"$p \\le {max(ps):.3f}$"
 
         add(r"\section{Results}\label{sec:results}")
-        add(f"This section evaluates the three LLM agents ({names}) in Scenario~{F.scenario}, "
-            f"where each agent receives {SCENARIOS.get(F.scenario, 'the framework evidence')}. "
-            f"The agents read identical evidence for every session, so differences between "
-            f"them come from the language model alone. All systems are compared on the same "
-            f"{F.n} charging sessions ({F.attacks} attacks and {F.normals} normal sessions), "
-            f"and Attack is the positive class throughout.")
-
-        # ── sample ──────────────────────────────────────────────────────────
-        add(r"\subsection{Evaluation sample}\label{sec:res-sample}")
-        if F.hard:
-            m = re.search(r'\((\d+) normal[^,]*, (\d+) attack',
-                          str(F.comp.get('Hard counterexamples', '')))
-            hn, ha = (int(m.group(1)), int(m.group(2))) if m else (F.hard, 0)
-            what = []
-            if hn:
-                what.append(f"{words(hn)} normal session{'s' if hn != 1 else ''} that delivered "
-                            f"more than 1.3 times the requested energy")
-            if ha:
-                what.append(f"{words(ha)} attack{'s' if ha != 1 else ''} whose delivery ratio "
-                            f"lies in the normal band of 0.8 to 1.2")
-            add(f"The sample was drawn with the stratified design (seed {F.seed}). This design "
-                f"adds every hard counterexample available in the test split, that is, every "
-                f"session whose label contradicts its delivery ratio (delivered divided by "
-                f"requested energy). The sample contains {F.hard} of them: {join(what)}. They "
-                f"are included on purpose. A class-proportional random draw almost never "
-                f"contains such a session, and on that draw any detector that uses the "
-                f"delivery ratio scores close to 100\\%, which leaves nothing to compare. "
-                f"Section~\\ref{{sec:res-errors}} reports every system with and without them.")
-        else:
-            s = (f"The sample is a class-proportional draw (seed {F.seed}) and contains no hard "
-                 f"counterexample, that is, no session whose label contradicts its delivery "
-                 f"ratio (delivered divided by requested energy).")
-            if rule_perfect:
-                s += (" Every attack in it delivered more than 1.3 times the requested energy "
-                      "and no normal session did, so the classes are separable by that single "
-                      "ratio. Section~\\ref{sec:res-discussion} returns to what this means for "
-                      "the comparison.")
-            add(s)
+        add(f"This section reports the evaluation described in "
+            f"Section~\\ref{{sec:setup-eval}}: the three LLM agents ({names}) in "
+            f"Scenario~{F.scenario} on {F.n} test sessions ({F.attacks} attacks and {F.normals} "
+            f"normal sessions), with Attack as the positive class.")
 
         # ── detection ───────────────────────────────────────────────────────
         add(r"\subsection{Detection performance}\label{sec:res-detection}")
@@ -1695,6 +1661,7 @@ class Section:
 \renewcommand{\floatpagefraction}{0.75}\renewcommand{\dblfloatpagefraction}{0.75}
 \setcounter{topnumber}{3}\setcounter{dbltopnumber}{3}\setcounter{totalnumber}{5}
 \begin{document}
+\IfFileExists{setup.tex}{\input{setup}}{}
 \input{results}
 \end{document}
 """
@@ -1712,6 +1679,9 @@ class Section:
                "`results_section/tables/` if the folder is not the working directory, or "
                "add `\\graphicspath{{results_section/}}`.", "",
                "Packages: `graphicx`, `booktabs` (and `amsmath`).", "",
+               "`setup.tex` holds the Experimental setup and Performance evaluation "
+               "subsections; put `\\input{results_section/setup}` before the results. Lines "
+               "starting with `% TODO` in it need your input (dataset citation, hardware).", "",
                "To preview the section alone: `pdflatex main.tex` twice.", "",
                f"Figures ({len(figs)}): " + ", ".join(figs), "",
                f"Tables ({len(tabs)}): " + ", ".join(tabs), "",
@@ -1719,6 +1689,410 @@ class Section:
                "or slides)."]
         with open(os.path.join(self.out, 'README.md'), 'w', encoding='utf-8') as fh:
             fh.write("\n".join(txt) + "\n")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# EXPERIMENTAL SETUP AND PERFORMANCE EVALUATION (setup.tex)
+# ══════════════════════════════════════════════════════════════════════════════
+CLF_ORDER = [('Random Forest', 'RF'), ('Logistic Regression', 'LR'),
+             ('K-Nearest Neighbors', 'KNN'), ('MLP', 'MLP'), ('Decision Tree', 'DT'),
+             ('Support Vector Classifier', 'SVC'), ('Gradient Boosting', 'GB')]
+
+
+def code_facts():
+    """
+    Method settings read from the agent code next to this script, so the setup
+    text states what the code does. Missing items are simply left out.
+    """
+    import ast
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands = sorted(glob.glob(os.path.join(here, 'ev_ids_agent_v6_triple_llm_v*.py')))
+    if not cands:
+        return {}
+    src = open(cands[-1], encoding='utf-8').read()
+    out = {}
+    clf = {}
+    for name, cls, args in re.findall(
+            r"'([^']+)':\s*\('ev_\w+\.pkl',\s*(\w+)\((.*)\)\),?\s*$", src, re.M):
+        args = ', '.join(a.strip() for a in args.split(',')
+                         if a.strip() and not a.strip().startswith('random_state'))
+        clf[name] = (cls, args)
+    if clf:
+        out['classifiers'] = clf
+
+    def dict_literal(var):
+        i = src.find(f"\n{var} = {{")
+        if i < 0:
+            return None
+        j = src.find("\n}", i)
+        try:
+            return ast.literal_eval(src[i + len(var) + 4:j + 2])
+        except Exception:
+            return None
+    out['gen_policy'] = dict_literal('MODEL_GEN_POLICY')
+    out['gen_default'] = dict_literal('DEFAULT_GEN_POLICY')
+    for key, pat, conv in (
+            ('num_ctx', r"NUM_CTX = _env_num\('EV_IDS_NUM_CTX', (\d+)\)", int),
+            ('timeout', r"_env_num\('EV_IDS_TIMEOUT', (\d+)\)", int),
+            ('lime_samples', r"lime_num_samples: int = (\d+)", int),
+            ('ltm_top_k', r"retrieve_similar\(obs, timestamp, top_k=(\d+)\)", int),
+            ('ltm_seed', r"def seed_ltm_from_training\(self, train_indices, n_seed=(\d+)\)", int),
+            ('embedder', r"SentenceTransformer\('([^']+)'\)", str),
+            ('rag_top_k', r"self\.kb\.query\(query, top_k=(\d+)\)", int),
+            ('sc_temperature', r"temperature\s*=\s*([0-9.]+)\)\s*# diversity", float),
+            ('train_ratio', r"def auto_train_models_v6\(data_path, models_dir, train_ratio=([0-9.]+)", float)):
+        m = re.search(pat, src)
+        if m:
+            out[key] = conv(m.group(1))
+    m = re.search(r"\(([0-9.]+) \* recency \+ ([0-9.]+) \* cos_sim", src)
+    if m:
+        out['ltm_lambda'] = (float(m.group(1)), float(m.group(2)))
+    m = re.search(r"actual_cols = \[cm\[c\] for c in \[(.*?)\]\]", src, re.S)
+    if m:
+        out['features'] = re.findall(r"'([^']+)'", m.group(1))
+    out['stage2_answer_only'] = 'STAGE2_ANSWER_CHANNEL_ONLY = True' in src
+    return out
+
+
+def policy_for(model_id, facts):
+    pol = dict(facts.get('gen_default') or {})
+    for key, p in (facts.get('gen_policy') or {}).items():
+        if key in (model_id or '').lower():
+            pol.update(p)
+            break
+    return pol
+
+
+FEATURE_WORDS = {'connectionTime': 'connection time', 'disconnectTime': 'disconnection time',
+                 'RequestedDemand': 'requested energy (kWh)',
+                 'kWhDelivered': 'delivered energy (kWh)'}
+ZONE_TEXT = ("easy attack (ratio below 0.4 or above 1.5), borderline high (1.3 to 1.5), "
+             "ambiguous high (1.2 to 1.3), easy normal (0.8 to 1.2), ambiguous low (0.6 to 0.8) "
+             "and borderline low (0.4 to 0.6)")
+
+
+class SetupWriter:
+    """Writes setup.tex: the Experimental setup and Performance evaluation."""
+
+    def __init__(self, S, hardware=None, train_ratio=None):
+        self.S, self.F = S, S.F
+        self.facts = code_facts()
+        self.meta = {r['Setting']: r['Value'] for r in self.F.T.dicts('table_run_setup')}
+        self.hardware, self.train_ratio = hardware, train_ratio
+        self.art = {}
+
+    def mv(self, label):
+        v = self.meta.get(label)
+        if v is None:
+            return None
+        try:
+            return json.loads(v)
+        except Exception:
+            return v
+
+    # ── configuration table ─────────────────────────────────────────────────
+    def tab_config(self):
+        fx, F = self.facts, self.F
+        rows = []
+        for name, short in CLF_ORDER:
+            if name in fx.get('classifiers', {}):
+                cls, args = fx['classifiers'][name]
+                rows.append((f"{short}", f"\\texttt{{{tex(cls)}}}",
+                             f"\\texttt{{{tex(args).replace(', ', ', ')}}}"))
+        llms = self.mv('LLM models') or {}
+        temp = self.mv('Decoding temperature')
+        for key in ('llama', 'qwen', 'glm'):
+            mid = llms.get(key) if isinstance(llms, dict) else None
+            if not mid:
+                continue
+            pol = policy_for(mid, fx)
+            bits = []
+            if 'num_predict' in pol:
+                bits.append(f"max.\\ output {pol['num_predict']} tokens")
+            if 'repeat_penalty' in pol:
+                bits.append(f"repeat penalty {pol['repeat_penalty']}")
+            if 'thinking' in pol:
+                bits.append("reasoning channel in Stage 1" if pol['thinking'] else
+                            "no reasoning channel")
+            rows.append((tex(next((F.short[a] for a in F.agents if key in a.lower()), key)),
+                         f"\\texttt{{{tex(mid)}}}", ", ".join(bits)))
+        common = []
+        if temp is not None:
+            common.append(f"temperature {temp}")
+        if fx.get('num_ctx'):
+            common.append(f"context window {fx['num_ctx']} tokens")
+        if fx.get('stage2_answer_only'):
+            common.append("Stage 2 answer channel only")
+        if common:
+            rows.append(("All agents", "Ollama, local", ", ".join(common)))
+        if not rows:
+            return
+        lines = [r"\begin{tabular}{@{}llp{0.55\textwidth}@{}}", r"\toprule",
+                 r"Component & Implementation & Settings \\",
+                 r"\midrule"]
+        for i, r in enumerate(rows):
+            if i and rows[i - 1][0] == 'GB':
+                lines.append(r"\midrule")
+            lines.append(" & ".join(r) + r" \\")
+        lines += [r"\bottomrule", r"\end{tabular}"]
+        cap = ("Configuration of the seven classifiers (scikit-learn; settings other than the "
+               "random seed) and of the LLM agents.")
+        block = (f"\\begin{{table*}}[tp]\n\\centering\n\\caption{{{cap}}}\n\\label{{tab:config}}\n"
+                 f"\\small\n\\setlength{{\\tabcolsep}}{{4pt}}\n" + "\n".join(lines) + "\n\\end{table*}\n")
+        with open(os.path.join(self.S.tab_dir, 'tab_config.tex'), 'w', encoding='utf-8') as fh:
+            fh.write(block)
+        self.art['tab:config'] = "\\input{tables/tab_config}\n"
+
+    # ── text ────────────────────────────────────────────────────────────────
+    def text(self):
+        F, fx, S = self.F, self.facts, self.S
+        P = []
+        add = P.append
+        ref = lambda lab: (f"Table~\\ref{{{lab}}}" if lab in self.art or lab in S.art else '')
+        names = join(F.short[a] for a in F.agents)
+        llms = self.mv('LLM models') or {}
+        add(r"\section{Experimental setup and evaluation}\label{sec:setup-eval}")
+
+        # ── setup ──
+        add(r"\subsection{Experimental setup}\label{sec:setup}")
+        feats = [FEATURE_WORDS.get(c, c) for c in fx.get('features', [])]
+        s = ("\\paragraph{Data.} The evaluation uses electric-vehicle charging sessions from the "
+             "Adaptive Charging Network (ACN) dataset, each labelled Normal or Attack.")
+        if feats:
+            s += (f" A session is described by {words(len(feats))} raw measurements: "
+                  f"{join(feats)}.")
+        s += (" The delivery ratio, delivered divided by requested energy, is the physical "
+              "quantity that separates most attacks from normal sessions. It is deliberately "
+              "not given to the classifiers as a feature. The LLM agents receive the raw "
+              "requested and delivered energy and are asked to compute it in their reasoning.")
+        tr = self.train_ratio
+        size = self.mv('Test split size')
+        s += (" The data are split into a training and a test set by a stratified random split "
+              "(seed 42" + (f", {tr * 100:.0f}\\% for training" if tr else "")
+              + (f", {size} test sessions" if size else "") + "). The classifiers and the "
+              "initial memory use the training set only; every reported result is computed on "
+              "sessions from the test set.")
+        add("% TODO: cite the ACN dataset and describe how the attack sessions were produced and "
+            "labelled.\n" + s)
+
+        design = str(F.design or '')
+        s = (f"\\paragraph{{Evaluation sample.}} {F.n} test sessions are evaluated "
+             f"({F.attacks} attacks, {F.normals} normal sessions; sampling seed {F.seed}). ")
+        if design.startswith('stratified'):
+            s += ("They are drawn with the stratified design: a class-proportional random "
+                  "draw to which every available hard counterexample is added, up to 20\\% of "
+                  "the sample. A hard counterexample is a session whose label contradicts its "
+                  "delivery ratio: a normal session with a ratio above 1.3, or an attack with a "
+                  f"ratio between 0.8 and 1.2. The sample contains {F.hard or 0} of them. They "
+                  "are included on purpose: a class-proportional draw almost never contains "
+                  "one, and on such a draw any detector that uses the delivery ratio scores "
+                  "close to 100\\%, which leaves nothing to compare. "
+                  "Section~\\ref{sec:res-errors} reports every system with and without them.")
+        else:
+            h = F.hard or 0
+            s += ("They are drawn as a class-proportional random sample, which contains "
+                  + ("no hard counterexample" if h == 0 else
+                     f"{words(h)} hard counterexample{'s' if h != 1 else ''}")
+                  + " (a session whose label contradicts its delivery ratio).")
+            rule = F.v(RATIO, 'Acc') if RATIO in F.det else None
+            if h == 0 and rule is not None and rule >= 0.995:
+                s += (" Every attack in it delivered more than 1.3 times the requested energy "
+                      "and no normal session did, so the classes are separable by that single "
+                      "ratio; Section~\\ref{sec:res-discussion} returns to what this means "
+                      "for the comparison.")
+        s += (" Sessions are also grouped into difficulty zones by their delivery ratio: "
+              + ZONE_TEXT + ".")
+        add(s)
+
+        s = ("\\paragraph{Machine-learning layer.} Seven scikit-learn classifiers are trained on "
+             "the standardised features: random forest (RF), logistic regression (LR), "
+             "k-nearest neighbours (KNN), multilayer perceptron (MLP), decision tree (DT), "
+             "support vector classifier (SVC) and gradient boosting (GB).")
+        const = [m for m in F.ml if F.v(m, 'Recall/DR') == 0 and F.v(m, 'FAR') == 0]
+        if 'tab:config' in self.art:
+            s += f" {ref('tab:config')} lists their settings; they are small configurations."
+        if const:
+            s += (f" With these settings {join(const)} predict a single class on the evaluated "
+                  f"sessions.")
+        s += " The majority vote of the seven classifiers is the main machine-learning baseline."
+        add(s)
+
+        lime = fx.get('lime_samples')
+        s = ("\\paragraph{Explanations.} For every session and classifier, SHAP attributes the "
+             "prediction to the four features (tree explainer for RF, DT and GB, linear explainer "
+             "for LR, kernel explainer for MLP, SVC and KNN), and LIME fits a local surrogate"
+             + (f" on {lime} perturbed samples" if lime else '') + ". The explanations are "
+             "computed once per session and shared by all agents, so the agents receive "
+             "identical evidence.")
+        add(s)
+
+        lam = fx.get('ltm_lambda') or (0.3, 0.7)
+        s = "\\paragraph{Knowledge and memory.}"
+        if self.mv('Knowledge (RAG)') in (True, 'true', 'True', None):
+            s += (f" The knowledge component queries a ChromaDB vector store of security notes "
+                  f"(embeddings {tex(fx.get('embedder', 'all-MiniLM-L6-v2'))}"
+                  + (f", top {fx['rag_top_k']} passages" if fx.get('rag_top_k') else '')
+                  + "). When no store is available it inserts a fixed domain-knowledge text "
+                    "chosen by the delivery-ratio band.")
+            prov = F.T.dicts('table_provenance_and_retrieval')
+            if prov and all((num(r.get('RAG passages/session')) or 0) == 0 for r in prov
+                            if r.get('RAG') == 'on'):
+                s += " In the runs reported here no store had been built, so the fixed text was used."
+        if self.mv('Long-term memory') in (True, 'true', 'True', None):
+            s += (f" Long-term memory holds past sessions with their verdicts. It is seeded with "
+                  f"{fx.get('ltm_seed', 50)} training sessions (half of each class) and returns "
+                  f"the {fx.get('ltm_top_k', 5)} past cases with the highest score "
+                  f"$\\lambda_1 \\cdot r + \\lambda_2 \\cdot s$, where $r$ is recency scaled to "
+                  f"$[0, 1]$, $s$ the cosine similarity of sentence embeddings, and "
+                  f"$\\lambda_1 = {lam[0]:g}$, $\\lambda_2 = {lam[1]:g}$ as in IDS-Agent. After "
+                  f"each session the session is added to memory if its verdict was correct. "
+                  f"This uses the label and stands for an analyst confirming the decision.")
+        add(s)
+
+        s = (f"\\paragraph{{LLM agents.}} The agents use {words(len(F.agents))} open models "
+             f"served locally by Ollama: "
+             + join(f"{F.short[a]} (\\texttt{{{tex(llms.get(k, ''))}}})" if isinstance(llms, dict)
+                    and llms.get(k) else F.short[a]
+                    for a in F.agents for k in ('llama', 'qwen', 'glm') if k in a.lower())
+             + ". Each session is handled in two stages. In Stage 1 the agent receives the raw "
+               "measurements, the seven predictions with their confidence and SHAP and LIME "
+               "explanations, the knowledge text and the retrieved memory cases, and writes an "
+               "analysis. In Stage 2 it sees its own analysis and states a structured decision: "
+               "verdict, confidence and suspected attack type.")
+        if fx.get('stage2_answer_only'):
+            s += (" Models with a separate reasoning channel use it in Stage 1 only; Stage 2 is "
+                  "answered directly.")
+        s += (" If no verdict can be read, one follow-up question asks for the verdict alone; if "
+              "there is still none, the ML majority vote is used and the session is counted "
+              "separately as an ML fallback.")
+        temp = self.mv('Decoding temperature')
+        if temp is not None:
+            s += f" Decoding uses temperature {temp} (deterministic)."
+        k = self.mv('Self-consistency k')
+        try:
+            k = int(k)
+        except (TypeError, ValueError):
+            k = None
+        if k and k > 1:
+            s += (f" For sessions in the ambiguous and borderline zones, Stage 2 is asked "
+                  f"{words(k)} times in total"
+                  + (f", the extra answers at temperature {fx['sc_temperature']:g}"
+                     if fx.get('sc_temperature') else '')
+                  + ", and the majority verdict is kept.")
+        if 'tab:config' in self.art:
+            s += f" Generation settings are in {ref('tab:config')}."
+        add(s)
+
+        scen = self.mv('Scenario') or F.scenario
+        s = (f"\\paragraph{{Scenarios and baselines.}} The framework defines four input "
+             f"scenarios: A (classifiers, explanations, knowledge and memory), B (without "
+             f"memory), C (without knowledge) and D (classifiers and explanations only). The "
+             f"results reported here are for Scenario~{F.scenario}. The agents are compared with "
+             f"each classifier, with the majority vote of the seven classifiers, with the "
+             f"majority vote of the three agents (LLM ensemble) and with a one-line physical "
+             f"rule that flags a session as an attack when its delivery ratio exceeds 1.3.")
+        add(s)
+
+        exps = []
+        if F.T.find('table8b_'):
+            exps.append("the detection sensitivity stated in the prompt (IDS-Agent Table 8)")
+        if F.T.find('table9_'):
+            exps.append("the memory weights $\\lambda_1, \\lambda_2$ (IDS-Agent Table 9)")
+        tt = F.T.find('table_temperature_')
+        if tt:
+            n_t = F.T.dicts(tt[0])[0]['n']
+            exps.append(f"the decoding temperature (on {n_t} sessions per setting)")
+        if exps:
+            a8 = (F.T.find('table8b_') or F.T.find('table9_') or [None])[0]
+            who = agent_of_caption(a8['caption']) if a8 else None
+            add("\\paragraph{Additional experiments.} Further runs vary " + join(exps)
+                + (f". The sensitivity and memory experiments use the {who} agent on the same "
+                   f"sessions as the main run." if who else ".")
+                + " All other settings are unchanged.")
+
+        s = ("\\paragraph{Environment.} All models run on a single local workstation"
+             + (f" ({tex(self.hardware)})" if self.hardware else "")
+             + " with one request at a time, so the reported times are per session and "
+               "include no batching.")
+        add(("% TODO: state the CPU, GPU and memory of the workstation (or pass --hardware).\n"
+             if not self.hardware else "") + s)
+
+        # ── evaluation ──
+        add(r"\subsection{Performance evaluation}\label{sec:evaluation}")
+        add("\\paragraph{Protocol.} Attack is the positive class. Every system classifies the "
+            "same sessions, so all comparisons are paired. With $TP$, $TN$, $FP$ and $FN$ the "
+            "true and false positives and negatives, the detection metrics are")
+        add(r"""\begin{align}
+\mathrm{Acc} &= \frac{TP+TN}{TP+TN+FP+FN}, \qquad \mathrm{Prec} = \frac{TP}{TP+FP}, \nonumber\\
+\mathrm{DR} &= \frac{TP}{TP+FN}, \qquad \mathrm{FAR} = \frac{FP}{FP+TN}, \nonumber\\
+F_1 &= \frac{2\,\mathrm{Prec}\cdot\mathrm{DR}}{\mathrm{Prec}+\mathrm{DR}}, \nonumber\\
+\mathrm{MCC} &= \frac{TP\cdot TN-FP\cdot FN}{\sqrt{(TP{+}FP)(TP{+}FN)(TN{+}FP)(TN{+}FN)}}. \label{eq:metrics}
+\end{align}""")
+        add("The detection rate (DR) is the recall of the attack class and the false-alarm rate "
+            "(FAR) is the share of normal sessions flagged. The per-class F-score of the normal "
+            "class is computed in the same way with the classes swapped; macro-F1 is the mean of "
+            "the two class F-scores and balanced accuracy the mean of the two class recalls. The "
+            "Matthews correlation coefficient (MCC) is reported because it stays informative when "
+            "a classifier predicts a single class. ROC-AUC and PR-AUC rank sessions by a score: "
+            "the predicted probability of an attack for a classifier, and for an agent its verdict "
+            "ordered by its stated confidence.")
+        add("\\paragraph{Statistical tests.} Confidence intervals are 95\\% percentile intervals "
+            "from 2,000 bootstrap resamples of the sessions, with all systems resampled together. "
+            "Two systems are compared with the exact McNemar test on the sessions where they "
+            "disagree: $b$ counts sessions the first gets right and the second wrong, $c$ the "
+            "reverse, and the two-sided $p$-value follows from the binomial distribution of $b$ "
+            "given $b+c$. A difference is called significant at $p < 0.05$. Agreement between "
+            "agents is measured by Cohen's $\\kappa$ for each pair and Fleiss' $\\kappa$ for all "
+            "agents together.")
+        add("\\paragraph{Calibration and selective prediction.} With the sessions split into "
+            "$M = 10$ bins $B_m$ by stated confidence, the expected calibration error is")
+        add(r"""\begin{equation}
+\mathrm{ECE} = \sum_{m=1}^{M} \frac{|B_m|}{n}\,\bigl|\mathrm{acc}(B_m) - \mathrm{conf}(B_m)\bigr|, \label{eq:ece}
+\end{equation}""")
+        add("and the Brier score is the mean squared difference between the stated confidence and "
+            "the correctness of the verdict. Sorting the sessions from most to least confident "
+            "gives the risk-coverage curve, the error rate among the most confident sessions as "
+            "the covered share grows; its area (AURC, lower is better) and the accuracy at 50\\%, "
+            "80\\% and 100\\% coverage measure how useful the confidence is for deciding which "
+            "verdicts to trust.")
+        add("\\paragraph{Sensitivity, memory and decoding.} Following IDS-Agent, detection "
+            "sensitivity is evaluated at three levels, aggressive, balanced and conservative, "
+            "reported as per-class precision, recall and F1. The levels are obtained in two ways: "
+            "post hoc from one run, where aggressive also raises an alarm on Normal verdicts "
+            "given with low confidence and conservative only on Attack verdicts given with high "
+            "confidence; and by stating the level in the Stage 2 prompt with the IDS-Agent "
+            "instruction and re-running the agent. The memory weights are reported as accuracy "
+            "and macro-averaged precision, recall and F1. Accuracy at each decoding temperature "
+            "is given with a 95\\% Wilson interval.")
+        add("\\paragraph{Cost, provenance and explanations.} Execution time is the wall-clock "
+            "time per session, split into the ML and explanation stage and the two LLM stages. "
+            "Each verdict is attributed to its source: stated by the model, recovered by the "
+            "follow-up question, ML fallback, or no answer (LLM error); format compliance is the "
+            "share of sessions with a stated or recovered verdict. The consistency of the "
+            "explanations is the share of sessions in which SHAP and LIME name the same most "
+            "influential feature, and their use is the share of sessions in which an agent's "
+            "reasoning cites the dominant SHAP feature.")
+        return P
+
+    def write(self):
+        try:
+            self.tab_config()
+        except Exception as e:
+            print(f"  [setup] configuration table skipped: {type(e).__name__}: {e}")
+        paras = self.text()
+        out, placed = [], set()
+        for p in paras:
+            out.append(p)
+            for lab in re.findall(r'\\ref\{(tab:config)\}', p):
+                if lab in self.art and lab not in placed:
+                    out.append(self.art[lab])
+                    placed.add(lab)
+        body = "\n\n".join(out) + "\n"
+        with open(os.path.join(self.S.out, 'setup.tex'), 'w', encoding='utf-8') as fh:
+            fh.write("% Generated by make_results_section_v34.py: Experimental setup and\n"
+                     "% Performance evaluation. Lines starting with % TODO need your input.\n\n"
+                     + body)
+        return os.path.join(self.S.out, 'setup.tex')
 
 
 def compile_pdf(out_dir, verbose=True):
@@ -1750,7 +2124,8 @@ def compile_pdf(out_dir, verbose=True):
     return final
 
 
-def build(paper_dir, out=None, run_tag=None, verbose=True, pdf=True):
+def build(paper_dir, out=None, run_tag=None, verbose=True, pdf=True, hardware=None,
+          train_ratio=None):
     T = Tables(paper_dir, run_tag)
     if not T.get('table_detection_metrics'):
         print(f"  [results section skipped] no detection table under {paper_dir}")
@@ -1760,6 +2135,12 @@ def build(paper_dir, out=None, run_tag=None, verbose=True, pdf=True):
     os.makedirs(out, exist_ok=True)
     S = Section(F, out)
     path = S.build()
+    try:
+        SetupWriter(S, hardware=hardware, train_ratio=train_ratio).write()
+    except Exception as e:
+        import traceback
+        tb = traceback.extract_tb(e.__traceback__)[-1]
+        print(f"  [results section] setup.tex skipped: {type(e).__name__}: {e} (line {tb.lineno})")
     nf = sum(1 for k in S.art if k.startswith('fig:'))
     nt = sum(1 for k in S.art if k.startswith('tab:'))
     if verbose:
@@ -1820,8 +2201,12 @@ def main(argv=None):
                     help='use only the given results files, not the run\'s experiment files')
     ap.add_argument('--run', default=None, help='run tag, e.g. A_seed42')
     ap.add_argument('--no-pdf', action='store_true', help='do not compile the preview')
+    ap.add_argument('--hardware', default=None,
+                    help='workstation for the setup text, e.g. "Intel i9, RTX 4060 8 GB, 32 GB RAM"')
+    ap.add_argument('--train-ratio', type=float, default=None,
+                    help='training share used when the classifiers were trained, e.g. 0.4')
     a = ap.parse_args(argv)
-    print(f"  {os.path.basename(__file__)} (V34 build 2026-12-15e)")
+    print(f"  {os.path.basename(__file__)} (V34 build 2026-12-15f)")
     paper_dir = a.paper_dir
     if a.files:
         _require_siblings(['paper_metrics_v34.py', 'llm_eval_metrics_v34.py'])
@@ -1844,7 +2229,8 @@ def main(argv=None):
     paper_dir = paper_dir or _latest_paper_dir()
     if not paper_dir:
         ap.error("no paper outputs found; give results JSON files or --paper-dir")
-    return 0 if build(paper_dir, a.out, a.run, pdf=not a.no_pdf) else 1
+    return 0 if build(paper_dir, a.out, a.run, pdf=not a.no_pdf, hardware=a.hardware,
+                      train_ratio=a.train_ratio) else 1
 
 
 if __name__ == '__main__':

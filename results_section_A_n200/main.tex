@@ -14,5 +14,6 @@
 \renewcommand{\floatpagefraction}{0.75}\renewcommand{\dblfloatpagefraction}{0.75}
 \setcounter{topnumber}{3}\setcounter{dbltopnumber}{3}\setcounter{totalnumber}{5}
 \begin{document}
+\IfFileExists{setup.tex}{\input{setup}}{}
 \input{results}
 \end{document}

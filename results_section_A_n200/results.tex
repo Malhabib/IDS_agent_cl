@@ -6,11 +6,7 @@
 
 \section{Results}\label{sec:results}
 
-This section evaluates the three LLM agents (Llama3, Qwen3.5 and GLM-4.7-flash) in Scenario~A, where each agent receives machine-learning predictions, SHAP and LIME explanations, retrieved domain knowledge (RAG) and similar past cases from long-term memory (LTM). The agents read identical evidence for every session, so differences between them come from the language model alone. All systems are compared on the same 200 charging sessions (82 attacks and 118 normal sessions), and Attack is the positive class throughout.
-
-\subsection{Evaluation sample}\label{sec:res-sample}
-
-The sample is a class-proportional draw (seed 42) and contains no hard counterexample, that is, no session whose label contradicts its delivery ratio (delivered divided by requested energy). Every attack in it delivered more than 1.3 times the requested energy and no normal session did, so the classes are separable by that single ratio. Section~\ref{sec:res-discussion} returns to what this means for the comparison.
+This section reports the evaluation described in Section~\ref{sec:setup-eval}: the three LLM agents (Llama3, Qwen3.5 and GLM-4.7-flash) in Scenario~A on 200 test sessions (82 attacks and 118 normal sessions), with Attack as the positive class.
 
 \subsection{Detection performance}\label{sec:res-detection}
 

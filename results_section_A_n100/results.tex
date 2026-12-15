@@ -6,11 +6,7 @@
 
 \section{Results}\label{sec:results}
 
-This section evaluates the three LLM agents (Llama3, Qwen3.5 and GLM-4.7-flash) in Scenario~A, where each agent receives machine-learning predictions, SHAP and LIME explanations, retrieved domain knowledge (RAG) and similar past cases from long-term memory (LTM). The agents read identical evidence for every session, so differences between them come from the language model alone. All systems are compared on the same 100 charging sessions (36 attacks and 64 normal sessions), and Attack is the positive class throughout.
-
-\subsection{Evaluation sample}\label{sec:res-sample}
-
-The sample was drawn with the stratified design (seed 42). This design adds every hard counterexample available in the test split, that is, every session whose label contradicts its delivery ratio (delivered divided by requested energy). The sample contains 13 of them: 13 normal sessions that delivered more than 1.3 times the requested energy. They are included on purpose. A class-proportional random draw almost never contains such a session, and on that draw any detector that uses the delivery ratio scores close to 100\%, which leaves nothing to compare. Section~\ref{sec:res-errors} reports every system with and without them.
+This section reports the evaluation described in Section~\ref{sec:setup-eval}: the three LLM agents (Llama3, Qwen3.5 and GLM-4.7-flash) in Scenario~A on 100 test sessions (36 attacks and 64 normal sessions), with Attack as the positive class.
 
 \subsection{Detection performance}\label{sec:res-detection}
 
