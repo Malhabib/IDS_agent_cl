@@ -43,9 +43,18 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from llm_eval_metrics_v34 import (mcnemar_test, cohens_kappa,
-                                  expected_calibration_error, xai_faithfulness,
-                                  format_compliance, llm_error_rate)
+try:
+    from llm_eval_metrics_v34 import (mcnemar_test, cohens_kappa,
+                                      expected_calibration_error, xai_faithfulness,
+                                      format_compliance, llm_error_rate)
+except ModuleNotFoundError as _e:
+    _here = os.path.dirname(os.path.abspath(__file__))
+    _hits = glob.glob(os.path.join(_here, "*", "llm_eval_metrics_v34.py"))
+    sys.exit(f"\n  llm_eval_metrics_v34.py is not in {_here}."
+             + (f"\n  It is in {os.path.dirname(_hits[0])}: move ALL the files from that"
+                f" folder into {_here} (or run the command inside that folder)."
+                if _hits else "\n  Unzip V34_complete.zip into this folder.") + "\n")
+
 
 ATTACK = 'Malicious'
 NORMAL = 'Normal'

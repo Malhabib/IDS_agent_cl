@@ -1656,8 +1656,15 @@ def _require_siblings(names):
         print(f"\n  Missing in {here}:")
         for n in missing:
             print(f"    {n}")
-        print("  Put ALL the V34 files in this one folder (unzip V34_complete.zip here),"
-              "\n  then run the command again.")
+        hits = glob.glob(os.path.join(here, '*', missing[0]))
+        if hits:
+            sub = os.path.dirname(hits[0])
+            print(f"  Found in the subfolder {sub}\n  (Windows 'Extract All' unzips into a new "
+                  f"subfolder). Move ALL the files from it into\n  {here}, or copy your "
+                  f"results .json files into it and run the command there.")
+        else:
+            print("  Put ALL the V34 files in this one folder (unzip V34_complete.zip here),"
+                  "\n  then run the command again.")
         sys.exit(2)
 
 
@@ -1673,6 +1680,7 @@ def main(argv=None):
                     help='use only the given results files, not the run\'s experiment files')
     ap.add_argument('--run', default=None, help='run tag to present, e.g. A_seed42')
     a = ap.parse_args(argv)
+    print(f"  {os.path.basename(__file__)} (V34 build 2026-12-15c)")
     paper_dir = a.paper_dir
     if a.files:
         _require_siblings(['paper_metrics_v34.py', 'llm_eval_metrics_v34.py'])
