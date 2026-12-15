@@ -24,3 +24,21 @@ From an existing results file (also V31-V33 files):
   python make_presentation_v34.py <main results .json>      -> PowerPoint deck
   Both also use the experiment and temperature files the same run saved next to it.
   Output: a new folder  paper\<timestamp>\  next to the results file.
+
+Reviewer facts (they read files only and change nothing; run them from the same folder):
+  python setup_facts_v34.py --results <main results .json>
+      -> setup_facts\  train/test sizes per class, test-session order and its
+         fingerprint, LTM/RAG use per agent, CPU/RAM/GPU/Ollama model sizes.
+         Start Ollama first so the model sizes and quantisation are read.
+  python ml_baselines_v34.py --results <main results .json>
+      -> ml_baselines\  deployed classifiers vs scikit-learn defaults (and
+         defaults + delivery ratio) on the same split, next to the 3 agents.
+
+Knowledge store for RAG (Scenarios A and B; the agent falls back to a fixed
+text when it is missing):
+  python build_knowledge_base_v34.py           (add --rebuild to replace it)
+  python build_knowledge_base_v34.py --check   (what the agent retrieves)
+Then run Scenario A again and Scenarios B, C, D with the same sample size,
+design and seed, and give all four main results files to
+  python paper_metrics_v34.py <A.json> <B.json> <C.json> <D.json>
+for the ablation table.
