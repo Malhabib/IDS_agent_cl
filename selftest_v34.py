@@ -585,6 +585,13 @@ def _hard_case_checks():
         labels |= set(re.findall(r'\\label\{([^}]+)\}', open(t, encoding='utf-8').read()))
     if os.path.exists(setup_tex):
         refs |= set(re.findall(r'\\ref\{([^}]+)\}', open(setup_tex, encoding='utf-8').read()))
+    comb = os.path.join(rs_out, 'setup_and_results_subsections.tex')
+    ctext = open(comb, encoding='utf-8').read() if os.path.exists(comb) else ''
+    check("combined file: subsections only, tables inline",
+          (bool(ctext), '\\section{' in ctext.replace('\\subsection{', '').replace('\\subsubsection{', ''),
+           'input{tables' in ctext, '\\subsection{Results}' in ctext,
+           '\\subsubsection{Detection performance}' in ctext),
+          (True, False, False, True, True))
     check("results section: setup.tex (setup and evaluation) is written",
           os.path.exists(setup_tex) and 'sec:evaluation' in open(setup_tex, encoding='utf-8').read(),
           True)

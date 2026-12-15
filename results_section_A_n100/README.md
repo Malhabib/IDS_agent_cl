@@ -6,6 +6,8 @@ To use it in the paper, copy this folder next to the paper's `.tex` file and wri
 
 Packages: `graphicx`, `booktabs` (and `amsmath`).
 
+`setup_and_results_subsections.tex` is everything in one file as subsections (tables inline): put it under a section of the paper with `\\input{setup_and_results_subsections}`.
+
 `setup.tex` holds the Experimental setup and Performance evaluation subsections; put `\input{results_section/setup}` before the results. Lines starting with `% TODO` in it need your input (dataset citation, hardware).
 
 To preview the section alone: `pdflatex main.tex` twice.
