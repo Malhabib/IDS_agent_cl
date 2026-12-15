@@ -36,7 +36,7 @@ RAG usage, explanation agreement, error analysis, and cross-run seed /
 ablation / temperature tables.
 """
 
-import csv, glob, json, math, os, sys
+import csv, glob, json, math, os, re, sys
 from collections import Counter, OrderedDict
 from datetime import datetime
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -207,6 +207,46 @@ def expand_paths(args: Sequence[str]) -> List[str]:
     for a in args:
         hits = sorted(glob.glob(a))
         out.extend(hits if hits else [a])
+    return out
+
+
+_TS = re.compile(r'_(\d{8}_\d{6})\.json$')
+
+
+def related_result_files(main_path: str) -> List[str]:
+    """
+    The files one run wrote besides its main results file.
+
+    A run saves its main results as  triple_llm_v6_vNN_<tag>_<time>.json  and,
+    later in the same run, the Table 8 (b) and Table 9 experiments as
+    ..._<tag>_sensitivity_*.json / ..._<tag>_lambda_*.json and the temperature
+    sweep as  temperature_sweep_<tag>_<time>.json, all in the same folder. Given
+    only the main file, the paper tables would silently lack Table 8 (b),
+    Table 9 and the temperature results. This returns the main file plus every
+    such file written after it and before the next main run of the same tag.
+    """
+    folder = os.path.dirname(os.path.abspath(main_path))
+    name = os.path.basename(main_path)
+    m = _TS.search(name)
+    if not m or not name.startswith('triple_llm_v6_'):
+        return [main_path]
+    t0, prefix = m.group(1), name[:m.start()]          # prefix ends with the tag
+    tag = prefix.split('_', 4)[-1] if prefix.count('_') >= 4 else ''
+    later_mains = sorted(_TS.search(os.path.basename(p)).group(1)
+                         for p in glob.glob(os.path.join(folder, prefix + '_*.json'))
+                         if _TS.search(os.path.basename(p))
+                         and re.fullmatch(re.escape(prefix) + r'_\d{8}_\d{6}\.json',
+                                          os.path.basename(p))
+                         and _TS.search(os.path.basename(p)).group(1) > t0)
+    t1 = later_mains[0] if later_mains else '99999999_999999'
+    out = [main_path]
+    cands = glob.glob(os.path.join(folder, prefix + '_sensitivity_*.json')) + \
+        glob.glob(os.path.join(folder, prefix + '_lambda_*.json')) + \
+        glob.glob(os.path.join(folder, f'temperature_sweep_{tag}_*.json'))
+    for p in sorted(set(cands)):
+        mm = _TS.search(os.path.basename(p))
+        if mm and t0 <= mm.group(1) < t1:
+            out.append(p)
     return out
 
 

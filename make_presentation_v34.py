@@ -1656,12 +1656,26 @@ def main(argv=None):
     ap.add_argument('--title', default=None)
     ap.add_argument('--subtitle', default=None)
     ap.add_argument('--author', default='')
+    ap.add_argument('--only', action='store_true',
+                    help='use only the given results files, not the run\'s experiment files')
     ap.add_argument('--run', default=None, help='run tag to present, e.g. A_seed42')
     a = ap.parse_args(argv)
     paper_dir = a.paper_dir
     if a.files:
-        from paper_metrics_v34 import generate_paper_outputs, expand_paths
-        paper_dir = generate_paper_outputs(expand_paths(a.files), verbose=False)
+        from paper_metrics_v34 import (generate_paper_outputs, expand_paths,
+                                       related_result_files)
+        files = expand_paths(a.files)
+        if len(files) == 1 and not a.only:
+            files = related_result_files(files[0])
+            if len(files) > 1:
+                print(f"  Using the run's other result files too (--only to skip):")
+                for p in files[1:]:
+                    print(f"    {os.path.basename(p)}")
+        missing = [p for p in files if not os.path.exists(p)]
+        if missing:
+            ap.error(f"not found: {', '.join(missing)}")
+        print(f"  Computing the paper tables from {len(files)} results file(s)...")
+        paper_dir = generate_paper_outputs(files, verbose=False)
     paper_dir = paper_dir or _latest_paper_dir()
     if not paper_dir:
         ap.error("no paper outputs found; give results JSON files or --paper-dir")

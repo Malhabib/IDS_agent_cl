@@ -589,6 +589,30 @@ def _hard_case_checks():
           ('\u2014' in body or '\u2013' in body), False)
     check("results section: states the replica's standard-session accuracy",
           '0.989' in body, True)
+    src_rs = open(RS.__file__, encoding='utf-8').read()
+    check("results section: stands alone (no import of the presentation tool)",
+          'import make_presentation' in src_rs or 'from make_presentation' in src_rs, False)
+
+    # One main results file -> the run's experiment files are found, and only those.
+    d = tempfile.mkdtemp(prefix='rel_')
+    names = ['triple_llm_v6_v33_A_X_seed42_20261201_100000.json',              # run 1
+             'triple_llm_v6_v33_A_X_seed42_20261201_110000.json',              # run 2
+             'triple_llm_v6_v33_A_X_seed42_sensitivity_llama_aggressive_20261201_110500.json',
+             'triple_llm_v6_v33_A_X_seed42_lambda_llama_lam0.1-0.9_20261201_111000.json',
+             'temperature_sweep_A_X_seed42_20261201_110200.json',
+             'triple_llm_v6_v33_A_X_seed42_20261201_120000.json',              # run 3
+             'triple_llm_v6_v33_A_X_seed42_sensitivity_llama_balanced_20261201_120500.json',
+             'triple_llm_v6_v33_B_X_seed42_lambda_llama_lam0.1-0.9_20261201_110600.json']
+    for n_ in names:
+        open(os.path.join(d, n_), 'w').write('{}')
+    rel = lambda n_: sorted(os.path.basename(x) for x in
+                            P.related_result_files(os.path.join(d, n_))[1:])
+    check("related files: an earlier run picks up none of a later run's files",
+          rel(names[0]), [])
+    check("related files: a run picks up its own experiments and sweep, nothing else",
+          rel(names[1]), sorted(names[2:5]))
+    check("related files: the last run stops at no later run",
+          rel(names[5]), [names[6]])
     try:
         import pptx  # noqa: F401
         have_pptx = True

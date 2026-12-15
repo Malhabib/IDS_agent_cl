@@ -28,13 +28,232 @@ Output folder (default <paper folder>/results_section):
 The runner calls this automatically at the end of every run.
 Requires: matplotlib (already used by the framework).
 """
-import argparse, math, os, re, shutil, subprocess, sys
+import argparse, glob, json, math, os, re, shutil, subprocess, sys
 
 import numpy as np
 
-from make_presentation_v34 import (Tables, Facts, num, T_stats, fleiss, sens_rows,
-                                   agent_of_caption, ordered_8a, ML_NAMES, RATIO, KAPPA,
-                                   _latest_paper_dir)
+
+# ══════════════════════════════════════════════════════════════════════════════
+# READING THE PAPER OUTPUTS (self-contained: this script needs no other tool
+# besides paper_metrics_v34.py, and that only when given results JSON files)
+# ══════════════════════════════════════════════════════════════════════════════
+ML_NAMES = ['RF', 'LR', 'KNN', 'MLP', 'DT', 'SVC', 'GB']
+RATIO = 'Ratio rule (>1.3)'
+KAPPA = "Cohen's kappa"
+# Colour names used only by Facts.color() (kept so Facts reads as in the deck tool).
+NAVY, SLATE, GREY, LIGHT, MUTED = "0E2A3B", "3D4A52", "8C99A0", "C5CED3", "5E6E76"
+AGENT_PALETTE = [("llama", "127C83"), ("qwen", "D9922E"), ("glm", "6B5CA5")]
+EXTRA_AGENT = ["2F7FB5", "9C4F7A", "4E8F3A"]
+
+
+def num(v):
+    """'0.8700' -> 0.87; '—', 'n/a', '' -> None; '0.3*' -> 0.3."""
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).strip().rstrip('*').strip()
+    try:
+        return float(s)
+    except ValueError:
+        m = re.match(r'^-?\d+(\.\d+)?', s)
+        return float(m.group(0)) if m else None
+
+
+class Tables:
+    """Every table of one run (plus the cross-run tables), by name."""
+
+    def __init__(self, paper_dir, run_tag=None):
+        self.paper_dir = paper_dir
+        runs = sorted(d for d in os.listdir(paper_dir)
+                      if os.path.isdir(os.path.join(paper_dir, d, 'tables')))
+        runs = [d for d in runs if d != 'cross_run']
+        if run_tag:
+            runs = [d for d in runs if d == run_tag] or runs
+        main = [d for d in runs if os.path.exists(
+            os.path.join(paper_dir, d, 'tables', 'table_detection_metrics.json'))
+            or os.path.exists(os.path.join(paper_dir, d, 'tables', 'table_detection_metrics.csv'))]
+        self.run_tag = (main or runs or [''])[0]
+        self.t = {}
+        for d in ([os.path.join(paper_dir, self.run_tag, 'tables')] if self.run_tag else []) + \
+                 [os.path.join(paper_dir, 'cross_run', 'tables')]:
+            for p in glob.glob(os.path.join(d, '*.json')):
+                with open(p, encoding='utf-8') as f:
+                    tab = json.load(f)
+                self.t[tab['name']] = tab
+            for p in glob.glob(os.path.join(d, '*.csv')):      # older outputs: no JSON
+                name = os.path.splitext(os.path.basename(p))[0]
+                if name not in self.t:
+                    import csv
+                    with open(p, encoding='utf-8') as f:
+                        rows = list(csv.reader(f))
+                    if rows:
+                        self.t[name] = {'name': name, 'caption': '', 'headers': rows[0],
+                                        'rows': rows[1:], 'notes': []}
+        self.fig_dirs = [os.path.join(paper_dir, self.run_tag, 'figures'),
+                         os.path.join(paper_dir, 'cross_run', 'figures')]
+
+    def get(self, name):
+        return self.t.get(name)
+
+    def find(self, prefix):
+        return [self.t[k] for k in sorted(self.t) if k.startswith(prefix)]
+
+    def dicts(self, name_or_tab):
+        tab = self.get(name_or_tab) if isinstance(name_or_tab, str) else name_or_tab
+        if not tab:
+            return []
+        return [dict(zip(tab['headers'], r)) for r in tab['rows']]
+
+    def figure(self, stem):
+        for d in self.fig_dirs:
+            p = os.path.join(d, stem + '.png')
+            if os.path.exists(p):
+                return p
+        return None
+
+
+class Facts:
+    """The numbers the slides talk about, derived once from the tables."""
+
+    def __init__(self, T: Tables):
+        self.T = T
+        det = T.dicts('table_detection_metrics')
+        self.det = {r['Model']: r for r in det}
+        self.agents = [r['Model'] for r in det if r['Model'].endswith(' Agent')]
+        self.short = {a: a[:-len(' Agent')] for a in self.agents}
+        self.ml = [m for m in ML_NAMES if m in self.det]
+        self.best_ml = (max(self.ml, key=lambda m: num(self.det[m]['Macro-F1']) or 0)
+                        if self.ml else None)
+        self.colors = {}
+        extra = iter(EXTRA_AGENT)
+        for a in self.agents:
+            low = a.lower()
+            c = next((col for key, col in AGENT_PALETTE if key in low), None)
+            self.colors[a] = c or next(extra, SLATE)
+        comp = {r['Quantity']: r['Value'] for r in T.dicts('table_sample_composition')}
+        self.comp = comp
+        first = next(iter(det), {})
+        self.n = int(num(comp.get('Sessions evaluated')) or num(first.get('n')) or 0)
+        att = comp.get('Attacks / Normals', '')
+        m = re.match(r'\s*(\d+)\s*/\s*(\d+)', str(att))
+        if m:
+            self.attacks, self.normals = int(m.group(1)), int(m.group(2))
+        elif first:
+            r = first
+            self.attacks = int(num(r['TP']) + num(r['FN']))
+            self.normals = int(num(r['TN']) + num(r['FP']))
+        else:
+            self.attacks = self.normals = 0
+        self.hard = int(num(str(comp.get('Hard counterexamples', '')).split(' ')[0]) or 0) \
+            if comp else None
+        self.design = comp.get('Sampling design')
+        self.seed = comp.get('Sampling seed')
+        cap = (T.get('table_detection_metrics') or {}).get('caption', '')
+        m = re.search(r'Scenario (\w)', cap)
+        self.scenario = m.group(1) if m else (T.run_tag[:1] or '?')
+        self.split = {r['Model']: r for r in T.dicts('table_hard_case_split')}
+
+    def color(self, name):
+        if name in self.colors:
+            return self.colors[name]
+        return {'Majority Vote': GREY, RATIO: SLATE, 'LLM ensemble': NAVY}.get(
+            name, LIGHT if name in ML_NAMES else MUTED)
+
+    def v(self, model, col):
+        r = self.det.get(model)
+        return num(r[col]) if r and col in r else None
+
+    def best_agent(self, col='MCC'):
+        return max(self.agents, key=lambda a: self.v(a, col) or -1) if self.agents else None
+
+    def source(self):
+        bits = [f"Scenario {self.scenario}", f"n = {self.n}"]
+        if self.seed not in (None, '', 'None'):
+            bits.append(f"seed {self.seed}")
+        if self.design:
+            bits.append(f"{str(self.design).split(' ')[0]} sample")
+        return "EV-IDS-Agent · " + " · ".join(bits)
+
+
+def parse_mcn(s):
+    m = re.match(r'\s*(\d+)/(\d+)\s+p=([0-9.]+)\s*(\*)?', str(s))
+    if not m:
+        return {}
+    return {'b': int(m.group(1)), 'c': int(m.group(2)), 'p': float(m.group(3)),
+            'sig': bool(m.group(4))}
+
+
+def parse_ci(s):
+    m = re.match(r'\s*(-?[0-9.]+)\s*\[(-?[0-9.]+),\s*(-?[0-9.]+)\]', str(s))
+    return tuple(float(g) for g in m.groups()) if m else None
+
+
+def T_stats(F):
+    """table_statistics -> {agent: {'maj'|'ml'|'ratio': {b, c, p, sig}, 'acc_ci':(v,lo,hi)}}"""
+    out = {}
+    tab = F.T.get('table_statistics')
+    if not tab:
+        return out
+    heads = tab['headers']
+    for r in tab['rows']:
+        d = dict(zip(heads, r))
+        e = {}
+        for key, col in (('maj', 'vs Majority'), ('ratio', 'vs Ratio rule')):
+            if col in d:
+                e[key] = parse_mcn(d[col])
+        mlc = next((h for h in heads if h.startswith('vs best ML')), None)
+        if mlc:
+            e['ml'] = parse_mcn(d[mlc])
+            e['ml_name'] = mlc[len('vs best ML ('):-1]
+        for key, col in (('acc', 'Accuracy [95% CI]'), ('f1', 'Macro-F1 [95% CI]'),
+                         ('mcc', 'MCC [95% CI]')):
+            if col in d:
+                e[key] = parse_ci(d[col])
+        out[d[heads[0]]] = e
+    return out
+
+
+def fleiss(F):
+    tab = F.T.get('table_llm_agreement')
+    for n in (tab or {}).get('notes', []):
+        m = re.search(r"Fleiss' kappa.*?:\s*(-?[0-9.]+)", n)
+        if m:
+            return float(m.group(1))
+    return None
+
+
+def sens_rows(tab):
+    """Table 8 layout -> {level: {class: (P, R, F1)}}."""
+    out = {}
+    heads = tab['headers']
+    for r in tab['rows']:
+        cls = r[0]
+        for lev, ab in (('Aggressive', 'Aggr.'), ('Balanced', 'Bal.'), ('Conservative', 'Cons.')):
+            try:
+                i = heads.index(f"{ab} P")
+            except ValueError:
+                continue
+            out.setdefault(lev, {})[cls] = tuple(num(x) for x in r[i:i + 3])
+    return out
+
+
+def agent_of_caption(cap):
+    m = re.search(r'\(([^()]*?) Agent', cap)
+    return m.group(1) if m else cap
+
+
+def ordered_8a(F):
+    """Table 8 (a) tables in the deck's agent order."""
+    tabs = F.T.find('table8a_')
+    order = [F.short[a] for a in F.agents]
+    return sorted(tabs, key=lambda t: order.index(agent_of_caption(t['caption']))
+                  if agent_of_caption(t['caption']) in order else 99)
+
+
+def _latest_paper_dir(base='ev_ids_workspace_v6'):
+    cands = [d for d in glob.glob(os.path.join(base, 'results', 'paper', '*'))
+             if os.path.isdir(d)]
+    return max(cands, key=os.path.getmtime) if cands else None
+
 
 # ── STYLE ────────────────────────────────────────────────────────────────────
 COL, TEXT = 3.5, 7.16                    # single column / full text width (inches)
@@ -1338,10 +1557,21 @@ def compile_pdf(out_dir, verbose=True):
     """Compile main.tex if pdflatex is available; returns the PDF path or None."""
     exe = shutil.which('pdflatex')
     if not exe:
+        if verbose:
+            print("  No pdflatex on this machine, so no preview PDF. The LaTeX files are "
+                  "complete: upload the results_section folder to Overleaf, or install "
+                  "MiKTeX/TeX Live and run  pdflatex main.tex  twice in it.")
         return None
-    for _ in range(2):
-        r = subprocess.run([exe, '-interaction=nonstopmode', '-halt-on-error', 'main.tex'],
-                           cwd=out_dir, capture_output=True, text=True)
+    try:
+        for _ in range(2):
+            # A time limit: MiKTeX may wait to install a missing package.
+            r = subprocess.run([exe, '-interaction=nonstopmode', '-halt-on-error', 'main.tex'],
+                               cwd=out_dir, capture_output=True, text=True, timeout=180)
+    except Exception as e:
+        if verbose:
+            print(f"  [results section] preview not compiled ({type(e).__name__}); the "
+                  f"LaTeX files are complete, compile main.tex yourself or use Overleaf")
+        return None
     pdf = os.path.join(out_dir, 'main.pdf')
     if r.returncode != 0 or not os.path.exists(pdf):
         if verbose:
@@ -1378,13 +1608,27 @@ def main(argv=None):
     ap.add_argument('files', nargs='*', help='results JSON files (optional)')
     ap.add_argument('--paper-dir', default=None)
     ap.add_argument('--out', default=None)
+    ap.add_argument('--only', action='store_true',
+                    help='use only the given results files, not the run\'s experiment files')
     ap.add_argument('--run', default=None, help='run tag, e.g. A_seed42')
     ap.add_argument('--no-pdf', action='store_true', help='do not compile the preview')
     a = ap.parse_args(argv)
     paper_dir = a.paper_dir
     if a.files:
-        from paper_metrics_v34 import generate_paper_outputs, expand_paths
-        paper_dir = generate_paper_outputs(expand_paths(a.files), verbose=False)
+        from paper_metrics_v34 import (generate_paper_outputs, expand_paths,
+                                       related_result_files)
+        files = expand_paths(a.files)
+        if len(files) == 1 and not a.only:
+            files = related_result_files(files[0])
+            if len(files) > 1:
+                print(f"  Using the run's other result files too (--only to skip):")
+                for p in files[1:]:
+                    print(f"    {os.path.basename(p)}")
+        missing = [p for p in files if not os.path.exists(p)]
+        if missing:
+            ap.error(f"not found: {', '.join(missing)}")
+        print(f"  Computing the paper tables from {len(files)} results file(s)...")
+        paper_dir = generate_paper_outputs(files, verbose=False)
     paper_dir = paper_dir or _latest_paper_dir()
     if not paper_dir:
         ap.error("no paper outputs found; give results JSON files or --paper-dir")
