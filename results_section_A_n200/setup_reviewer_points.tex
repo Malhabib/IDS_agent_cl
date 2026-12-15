@@ -1,0 +1,49 @@
+% EV-IDS-Agent, Experimental setup: data partitions, classifiers, session
+% order, memory weights, retrieval knowledge and computing environment.
+% Insert under \subsection{Experimental setup}.
+%
+% Values marked \todo{...} come from your machine. Run
+%   python setup_facts_v34.py --results <main results .json>
+%   python ml_baselines_v34.py --results <main results .json>
+% and copy the numbers in; then delete the \todo definition below.
+% Requires \usepackage{xcolor} (for the red TODO marks only).
+% The citation key idsagent must match the IDS-Agent entry in your .bib file.
+\providecommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+
+\subsubsection{Data partitions}\label{sec:setup-partitions}
+
+The dataset holds \todo{total sessions} charging sessions, of which \todo{attack sessions} are attacks and \todo{normal sessions} are normal. We split it once into a training partition (40\%) and a test partition (60\%), stratified by class, with random state 42. The training partition has \todo{train sessions} sessions (\todo{train attack} attacks, \todo{train normal} normal) and the test partition \todo{test sessions} sessions (\todo{test attack} attacks, \todo{test normal} normal); Table~\ref{tab:partitions} gives the counts. The feature scaler and the seven classifiers are fitted on the training partition only. The long-term memory starts from 50 training sessions, 25 per class, also drawn with random state 42. Every evaluated session comes from the test partition, so no session is seen in training, in the memory seed and in the evaluation at the same time.
+
+The main run evaluates 200 test sessions drawn in proportion to the class sizes of the test partition with sampling seed 42: 82 attacks and 118 normal sessions. None of them is a hard counterexample, that is, a normal session whose delivery ratio exceeds 1.3 or an attack whose ratio lies between 0.8 and 1.2. Section~\ref{sec:res-detection} discusses what this composition means for the headline accuracy.
+
+\subsubsection{Machine-learning layer}\label{sec:setup-ml}
+
+The seven classifiers keep the settings of the first version of the framework: random forest with 10 trees of depth 1, logistic regression with one solver iteration and $C=0.09$, $k$-nearest neighbours with $k=100$ and distance weighting, a decision tree of depth 1, a multilayer perceptron with hidden layers of 4 and 8 units trained for one iteration, a support vector classifier with $C=0.005$, and gradient boosting with 5 trees of depth 1 and learning rate 0.009. They receive the four raw features (connection time, disconnection time, requested energy and delivered energy) and not the delivery ratio. These settings are small on purpose. The machine-learning layer is meant to supply weak and partly wrong evidence, so that the experiment measures whether the language model reasons over the session or repeats the majority vote. With these settings the multilayer perceptron, the support vector classifier and gradient boosting predict a single class, and the majority vote reaches an accuracy of 0.735 on the 200 evaluated sessions.
+
+To show what the same algorithms reach with standard settings, Table~\ref{tab:ml-baselines} reports them with the default hyperparameters of scikit-learn, trained on the same training partition and scored on the same sessions, once with the four raw features and once with the delivery ratio added as a fifth feature. \todo{one sentence from ml\_baselines.txt: macro-F1 of the default classifiers and of the default classifiers with the ratio, compared with the agents}. The agents are therefore not compared with a weak baseline alone: the default classifiers and the ratio rule (Section~\ref{sec:evaluation}) are the reference for detection accuracy, and the deployed classifiers are the evidence the agent has to judge.
+
+\subsubsection{Session order and long-term memory}\label{sec:setup-order}
+
+The long-term memory changes during a run, so the order of the test sessions is part of the experimental design. The evaluated sessions are shuffled once with the sampling seed and then processed in that fixed order. All three agents receive the same sessions in the same order. When the memory is enabled, sessions are processed one at a time, never in parallel, so each decision sees exactly the cases stored before it. Before each agent starts, its memory is cleared and filled again with the same 50 training sessions. After each correct verdict the session is added to that agent's memory together with the verdict and a short summary of the reasoning. This step uses the ground-truth label and stands for an analyst who confirms the decision. The evaluation is therefore online with feedback, and the three memories grow apart: an agent that is right more often stores more cases. The recency term of the retrieval score measures how recently a case was stored during the run, not the date of the charging session. The results file records the sessions in processing order (fingerprint \todo{order fingerprint from setup\_facts.txt}). We did not test other orders, so the effect of order on the memory-enabled results is not measured.
+
+\subsubsection{Memory retrieval weights}\label{sec:setup-lambda}
+
+A stored case $c$ is scored against the current session $s$ as
+\begin{equation}
+\mathrm{score}(c, s) = \lambda_1\,\mathrm{recency}(c) + \lambda_2\,\cos\bigl(e(c), e(s)\bigr), \label{eq:ltm-score}
+\end{equation}
+where $e(\cdot)$ is the all-MiniLM-L6-v2 sentence embedding of the session description (requested energy, delivered energy and duration), and the five highest-scoring cases enter the prompt. We use $\lambda_1 = 0.3$ and $\lambda_2 = 0.7$, fixed before the study and not tuned. IDS-Agent~\cite{idsagent} found $\lambda_1 = \lambda_2 = 0.5$ best on its data. We ran the same sweep for the Llama3 agent on the 200 evaluated sessions (Section~\ref{sec:res-memory}). Weighting similarity more heavily worked best: $(0.1, 0.9)$ gave a macro-F1 of 97.9\%, our setting $(0.3, 0.7)$ 94.3\%, $(0.5, 0.5)$ 92.2\% and $(0.9, 0.1)$ 91.7\%. We keep $(0.3, 0.7)$ for all reported results, because choosing the weights on the evaluated sessions would tune the system on its own test data. The sweep is a sensitivity analysis. Its largest accuracy gap, 98.0\% against 94.5\%, corresponds to 7 of 200 sessions, and it covers a single agent and a single sample.
+
+\subsubsection{Retrieval knowledge}\label{sec:setup-rag}
+
+% ---- OPTION 1: use while only Scenario A without a knowledge store exists ----
+In the reported runs the retrieval step had no document store to query. The agent then places a fixed domain text in the prompt: the meaning of the features, a description of energy theft, phantom charging and normal variation, and the advice to weigh all evidence. The retrieval component in these results is therefore a constant domain context, the same for every session. We do not measure the separate contribution of retrieval or of memory; Scenarios B to D, which remove one or both, are left to future work.
+% ---- end OPTION 1 ----
+
+% ---- OPTION 2: use after building the store and running Scenarios A to D ----
+% The knowledge store is a ChromaDB collection of \todo{number of documents, from knowledge\_base\_manifest.json} short notes embedded with all-MiniLM-L6-v2 and compared by cosine distance. The notes describe attack mechanisms (energy theft, phantom charging and session manipulation), normal variation in charging, and how to weigh classifier votes, explanations and past cases. They follow the protocol and standards literature (OCPP, ISO~15118, IEC~61851 and NIST IR~7628) in general terms and contain no numeric ratio thresholds and nothing derived from the dataset's labels. The agent sends one of three queries, chosen by the delivery ratio: ``energy theft'' above 1.3, ``phantom charging'' below 0.7 and ``normal charging'' otherwise, and adds the two closest notes to the prompt. Because the query depends on the ratio, the retrieved text already points to the attack type that the ratio suggests; the retrieval step is therefore ratio-guided by design. To isolate the components we run four scenarios on the same \todo{n} sessions (\todo{design}, seed 42): A uses retrieval and memory, B retrieval only, C memory only, and D neither. All four keep the classifier votes and the SHAP and LIME explanations.
+% ---- end OPTION 2 ----
+
+\subsubsection{Computing environment}\label{sec:setup-hardware}
+
+All runs use one workstation: \todo{CPU model} with \todo{cores} cores, \todo{RAM} GB of memory and an NVIDIA Quadro M4000 GPU with 8 GB of video memory, under \todo{operating system}. The language models are served locally by Ollama \todo{version} at temperature 0 with a context window of 8192 tokens (Table~\ref{tab:hardware}). The models occupy 4.7 GB (Llama3), 6.6 GB (Qwen3.5) and 19 GB (GLM-4.7-flash) when loaded. Llama3 fits in video memory; Qwen3.5 fits only when no other application holds video memory; GLM-4.7-flash does not fit and runs partly on the CPU. The mean time per session is 5.16~s for the classifiers with SHAP and LIME, 113.33~s for the Llama3 agent, 610.56~s for the Qwen3.5 agent and 1274.53~s for the GLM-4.7-flash agent, or 6.30, 33.92 and 70.81 hours for the 200 sessions (Section~\ref{sec:res-cost}). The GLM-4.7-flash figure mainly reflects its partial placement on the CPU of this machine. It is not a property of the model and would be lower on a GPU that holds the whole model.
