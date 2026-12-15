@@ -152,13 +152,47 @@ in the results file**, so this could not be seen from the results.
   "Use existing models: yes". The composition table will then show 0 hard
   counterexamples.
 
+### 6b. Results presentation (`make_presentation_v34.py`)
+
+Every run now also writes a PowerPoint deck next to its paper tables:
+`ev_ids_workspace_v6/results/paper/<timestamp>/EV-IDS-Agent_results_<run>.pptx`.
+It is built from the same tables as the paper, so the deck and the paper cannot
+disagree.
+
+- **About 23–25 slides.** Title; key results; setup (pipeline and sample
+  composition); detection performance; Tables 6/7; Figure 7; standard vs hard
+  split; confidence intervals and McNemar tests; agent agreement; calibration;
+  Table 8 (a) and (b); Table 9; Table 10; difficulty zones; decision provenance
+  and retrieval; explainability; temperature; Figure 8; ROC/PR; reliability;
+  threats to validity; conclusions; appendix (full detection table, cost,
+  Table 8 (a) per agent).
+- **Each slide pairs a chart or table with a "What it shows" panel.** The
+  slide titles state the finding. Every number and sentence is computed from
+  the run, and every slide has speaker notes written as paper text.
+- **Charts and tables are native PowerPoint objects** (editable). A slide
+  whose data is missing is left out; one failing slide never stops the deck.
+- **Build it by hand:**
+  - `python make_presentation_v34.py` uses the newest paper folder.
+  - `python make_presentation_v34.py <results JSON files>` works on V31–V33
+    results too.
+  - `python make_presentation_v34.py --paper-dir <folder> --author "Name"`
+  - Requires `python -m pip install python-pptx`.
+- **Supporting change in `paper_metrics_v34.py`:** each table is also written
+  as `<table>.json`, which keeps the notes the CSV cannot hold. Figure 8 also
+  gets its numbers as `table_figure8_confidence_by_{zone,correct}`.
+- `presentation/EV-IDS-Agent_ScenarioA_results.pptx` is the deck for the V33
+  Scenario A run (n = 100), built from that run's printed tables. The
+  standard-vs-hard split is derived exactly from its zone and confusion
+  tables. Regenerate it from the results JSON to add Figure 8, ROC/PR and the
+  reliability diagram.
+
 ### 7. Run order
 
 ```
-python selftest_v34.py              # fingerprint dd5c096b, 237 passed
+python selftest_v34.py              # fingerprint dd5c096b, 242 passed
 python integration_test_v34.py      # 41 passed
 python healthcheck_v34.py --n 100
-python simple_run_v6_triple_llm_v34.py
+python simple_run_v6_triple_llm_v34.py   # ends with the paper tables AND the deck
 ```
 
 ### 8. Known limitations (not code defects)

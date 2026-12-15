@@ -1903,6 +1903,8 @@ RUN MODE
         out = _write_paper_outputs(paper_inputs, results_dir)
         if saved:
             _compare_with_previous(results_file, results_dir, out)
+        if out:
+            _write_presentation(out)
     print(f"\nTRIPLE LLM V34 SCENARIO {choice} COMPLETE!\n")
 
 
@@ -1990,6 +1992,17 @@ def _write_paper_outputs(files, results_dir, merge=False):
         print(f"      python paper_metrics_v34.py {' '.join(files)}"
               + (" --merge" if merge else ""))
         traceback.print_exc()
+
+
+def _write_presentation(paper_dir):
+    """The results deck (PowerPoint) for this run. Never allowed to fail the run."""
+    print(f"\n{'='*120}\nPRESENTATION\n{'='*120}")
+    try:
+        from make_presentation_v34 import build
+        build(paper_dir)
+    except Exception as e:
+        print(f"  [presentation skipped] {e}. Build it later with:")
+        print(f"      python make_presentation_v34.py --paper-dir \"{paper_dir}\"")
 
 
 def _previous_run(results_file, results_dir):

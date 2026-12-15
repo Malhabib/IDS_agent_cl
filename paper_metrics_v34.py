@@ -680,7 +680,16 @@ class Table:
         lines.append(r"\end{table}")
         with open(tex_path, 'w', encoding='utf-8') as f:
             f.write("\n".join(lines) + "\n")
-        return [csv_path, tex_path]
+        # The full table, notes included (the CSV cannot hold them), for tools
+        # that build on these outputs such as make_presentation_v34.py.
+        json_path = os.path.join(out_dir, f"{self.name}.json")
+        with open(json_path, 'w', encoding='utf-8') as f:
+            json.dump({'name': self.name, 'caption': self.caption,
+                       'headers': [str(h) for h in self.headers],
+                       'rows': [[c if isinstance(c, (int, float)) else str(c) for c in r]
+                                for r in self.rows],
+                       'notes': self.notes}, f, ensure_ascii=False, indent=1)
+        return [csv_path, tex_path, json_path]
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1187,6 +1196,48 @@ def _save(fig, out_dir, name) -> List[str]:
     return paths
 
 
+def _confidence_splits(run: Run, idx, split: str):
+    """Per system: (title, left confidences, right confidences, left label, right label)."""
+    first = restrict(next(iter(run.agents.values())), idx)
+    left_ids = {r['index'] for r in first
+                if r['result'].get('difficulty_zone') in EASY_ZONES}
+    systems = [(ML_SHORT[m], 'ml', m) for m in ML_ORDER]
+    systems += [(f"{n} Agent", 'agent', n) for n in run.agents]
+    out = []
+    for title, kind, key in systems:
+        if kind == 'ml':
+            v, ids = ml_view(first, key), [r['index'] for r in first]
+        else:
+            rr = restrict(run.agents[key], idx)
+            v, ids = agent_view(rr), [r['index'] for r in rr]
+        if split == 'zone':
+            left = [c for c, i in zip(v['conf'], ids) if i in left_ids]
+            right = [c for c, i in zip(v['conf'], ids) if i not in left_ids]
+            lt, rt = 'easy zones', 'borderline / ambiguous zones'
+        else:
+            left = [c for c, ok in zip(v['conf'], v['correct']) if ok]
+            right = [c for c, ok in zip(v['conf'], v['correct']) if not ok]
+            lt, rt = 'correctly classified', 'misclassified'
+        out.append((title, left, right, lt, rt))
+    return out
+
+
+def table_confidence_summary(run: Run, idx, split: str) -> Table:
+    """The numbers behind Figure 8, for slides and text: n, mean and median."""
+    rows, lt, rt = [], '', ''
+    for title, left, right, lt, rt in _confidence_splits(run, idx, split):
+        def stats(d):
+            return ([len(d), _fmt(float(np.mean(d)), 3), _fmt(float(np.median(d)), 3)]
+                    if d else [0, '—', '—'])
+        rows.append([title] + stats(left) + stats(right))
+    return Table(f"table_figure8_confidence_by_{split}",
+                 f"Confidence summary behind Figure 8 ({lt} vs {rt}), Scenario {run.letter}",
+                 ['System', f'n ({lt})', f'Mean ({lt})', f'Median ({lt})',
+                  f'n ({rt})', f'Mean ({rt})', f'Median ({rt})'], rows,
+                 ["Confidence in the system's own verdict. NOT an out-of-distribution "
+                  "evaluation: no held-out attack family is available in this dataset."])
+
+
 def figure_confidence_distributions(run: Run, idx, out_dir, split: str) -> List[str]:
     """
     Figure 8 layout: one row per classifier (and per LLM agent), two columns.
@@ -1558,6 +1609,8 @@ def analyse_run(run: Run, out_dir: str, n_boot: int, source: str, tau: float,
     cal, curves = table_calibration(run, idx, systems)
     tables += [cal]
     tables += table_sensitivity_posthoc(run, idx, source, tau)
+    tables += [table_confidence_summary(run, idx, 'zone'),
+               table_confidence_summary(run, idx, 'correct')]
     tables += [table_execution_time(run, idx), table_zones(run, idx),
                table_efficiency(run, idx), table_integrity(run, idx),
                table_xai(run, idx)]

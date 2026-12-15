@@ -556,6 +556,41 @@ def _hard_case_checks():
     check("compare: standard-session accuracy is reported for each run",
           rows['Llama3: standard sessions'][2].startswith('0.989'), True)
 
+    # The results presentation, built from the paper outputs of the replica.
+    import glob
+    out = os.path.join(ws, 'paper')
+    with contextlib.redirect_stdout(io.StringIO()):
+        P.generate_paper_outputs([new], out, n_boot=50, verbose=False)
+    check("every table is also written as JSON (notes included, for the deck)",
+          bool(glob.glob(os.path.join(out, '*', 'tables', 'table_llm_agreement.json'))),
+          True)
+    try:
+        import pptx  # noqa: F401
+        have_pptx = True
+    except ImportError:
+        have_pptx = False
+        print("  [note] python-pptx not installed: presentation checks skipped "
+              "(python -m pip install python-pptx)")
+    if have_pptx:
+        import make_presentation_v34 as M
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            deck = M.build(out, os.path.join(ws, 'deck.pptx'))
+        from pptx import Presentation
+        prs = Presentation(deck)
+        titles = [sh.text_frame.text for sl in prs.slides for sh in sl.shapes
+                  if sh.name == 'Title']
+        check("presentation: built with no skipped slide",
+              ('[slide skipped]' in buf.getvalue(), len(prs.slides) >= 15), (False, True))
+        check("presentation: every content slide has speaker notes",
+              all(sl.has_notes_slide and sl.notes_slide.notes_text_frame.text.strip()
+                  for sl in prs.slides), True)
+        check("presentation: the split slide states the replica's numbers",
+              any('0.99' in t and 'standard sessions' in t for t in titles), True)
+        check("presentation: equal range ends are written once",
+              (M.tidy('1.00–1.00'), M.tidy('0.98–1.00'), M.tidy('1–1.3')),
+              ('1.00', '0.98–1.00', '1–1.3'))
+
     # The runner uses THE SAME definition, and V34 sampling selects exactly the
     # sessions V33 selected for the same inputs (only bookkeeping was added).
     check("runner imports the single hard-case definition",
