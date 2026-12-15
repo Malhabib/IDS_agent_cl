@@ -1648,6 +1648,26 @@ def _latest_paper_dir(base='ev_ids_workspace_v6'):
     return max(cands, key=os.path.getmtime) if cands else None
 
 
+def _locate(path):
+    """
+    A results file given by name only is usually not in the current folder:
+    the runner saves results under  ev_ids_workspace_v6/results/ . Look there,
+    then anywhere below the current folder, before giving up.
+    """
+    if os.path.exists(path) or any(c in path for c in '*?'):
+        return path
+    name = os.path.basename(path)
+    for cand in (os.path.join('ev_ids_workspace_v6', 'results', name),):
+        if os.path.exists(cand):
+            print(f"  Found {name} in {os.path.dirname(os.path.abspath(cand))}")
+            return cand
+    hits = glob.glob(os.path.join('**', name), recursive=True)
+    if hits:
+        print(f"  Found {name} in {os.path.dirname(os.path.abspath(hits[0]))}")
+        return hits[0]
+    return path
+
+
 def _require_siblings(names):
     """Stop with one clear line if a file this tool needs is not next to it."""
     here = os.path.dirname(os.path.abspath(__file__))
@@ -1680,13 +1700,13 @@ def main(argv=None):
                     help='use only the given results files, not the run\'s experiment files')
     ap.add_argument('--run', default=None, help='run tag to present, e.g. A_seed42')
     a = ap.parse_args(argv)
-    print(f"  {os.path.basename(__file__)} (V34 build 2026-12-15c)")
+    print(f"  {os.path.basename(__file__)} (V34 build 2026-12-15d)")
     paper_dir = a.paper_dir
     if a.files:
         _require_siblings(['paper_metrics_v34.py', 'llm_eval_metrics_v34.py'])
         from paper_metrics_v34 import (generate_paper_outputs, expand_paths,
                                        related_result_files)
-        files = expand_paths(a.files)
+        files = expand_paths([_locate(f) for f in a.files])
         if len(files) == 1 and not a.only:
             files = related_result_files(files[0])
             if len(files) > 1:
@@ -1695,7 +1715,9 @@ def main(argv=None):
                     print(f"    {os.path.basename(p)}")
         missing = [p for p in files if not os.path.exists(p)]
         if missing:
-            ap.error(f"not found: {', '.join(missing)}")
+            ap.error(f"not found: {', '.join(missing)}\n  Looked in this folder, in "
+                     f"ev_ids_workspace_v6\\results and in every folder below this one. "
+                     f"Give the full path in quotes.")
         print(f"  Computing the paper tables from {len(files)} results file(s)...")
         paper_dir = generate_paper_outputs(files, verbose=False)
     paper_dir = paper_dir or _latest_paper_dir()

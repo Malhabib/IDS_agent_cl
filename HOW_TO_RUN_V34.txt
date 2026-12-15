@@ -6,7 +6,7 @@ remove "V34_complete" from the destination path before extracting, or run
 in cmd, from the folder that holds the zip:
   powershell -command "Expand-Archive -Force V34_complete.zip ."
 Delete older *_v32.py / *_v33.py copies from that folder.
-Each tool prints its build when it starts, e.g. (V34 build 2026-12-15c).
+Each tool prints its build when it starts, e.g. (V34 build 2026-12-15d).
 
 One-time setup:
   python -m pip install numpy pandas scikit-learn matplotlib shap lime ollama requests sentence-transformers chromadb python-pptx
