@@ -1,0 +1,18 @@
+\begin{table*}[tp]
+\centering
+\caption{Statistical tests on the 200 sessions. Confidence intervals from 2,000 paired bootstrap resamples. McNemar exact test on paired decisions: $b$ = agent right and baseline wrong, $c$ = the reverse; $^{*}$: $p<0.05$. RF is the classifier with the highest macro-F1.}
+\label{tab:stats}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{Bootstrap 95\% CI} & \multicolumn{3}{c}{McNemar $b/c$, $p$} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Agent & Accuracy & Macro-F1 & MCC & vs majority & vs RF & vs ratio rule \\
+\midrule
+Llama3 & 0.945 [0.915, 0.975] & 0.943 [0.909, 0.974] & 0.886 [0.820, 0.947] & 47/5, $<$0.001$^{*}$ & 51/2, $<$0.001$^{*}$ & 0/11, 0.001$^{*}$ \\
+Qwen3.5 & 1.000 [1.000, 1.000] & 1.000 [1.000, 1.000] & 1.000 [1.000, 1.000] & 53/0, $<$0.001$^{*}$ & 60/0, $<$0.001$^{*}$ & 0/0, 1.000 \\
+GLM-4.7-flash & 0.975 [0.950, 0.995] & 0.974 [0.948, 0.995] & 0.949 [0.902, 0.989] & 48/0, $<$0.001$^{*}$ & 56/1, $<$0.001$^{*}$ & 0/5, 0.062 \\
+\bottomrule
+\end{tabular}
+\end{table*}

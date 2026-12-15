@@ -589,6 +589,20 @@ def _hard_case_checks():
           ('\u2014' in body or '\u2013' in body), False)
     check("results section: states the replica's standard-session accuracy",
           '0.989' in body, True)
+    # A separable sample (no hard case, ratio rule perfect, an agent that misses
+    # attacks): the text must not reuse claims that fit only the stratified run.
+    sep_out = os.path.join(ws, 'paper_sep')
+    with contextlib.redirect_stdout(io.StringIO()):
+        P.generate_paper_outputs([old], sep_out, n_boot=50, verbose=False)
+        RS.build(sep_out, os.path.join(ws, 'rs_sep'), pdf=False)
+    sep = open(os.path.join(ws, 'rs_sep', 'results.tex'), encoding='utf-8').read()
+    check("results section, separable sample: no hard-counterexample analysis",
+          ('hard counterexamples they are right' in sep, 'fig:split' in sep), (False, False))
+    check("results section, separable sample: the separability is discussed",
+          'separable' in sep and 'ratio rule is perfect' in sep, True)
+    check("results section, separable sample: errors described as missed attacks",
+          'most errors are missed attacks' in sep and 'most errors are false alarms' not in sep,
+          True)
     src_rs = open(RS.__file__, encoding='utf-8').read()
     check("results section: stands alone (no import of the presentation tool)",
           'import make_presentation' in src_rs or 'from make_presentation' in src_rs, False)

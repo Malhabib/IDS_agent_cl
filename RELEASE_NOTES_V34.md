@@ -216,10 +216,35 @@ Every run also writes the paper's Results section, in LaTeX, to
   `presentation/results_section_overleaf.zip` is the same folder, ready to
   upload to Overleaf.
 
+### 6d. Text that follows the outcome (build 2026-12-15e)
+
+The n = 200 run (V33, seed 42) came out differently from the n = 100 run, and
+several sentences in the section and the deck had assumed the n = 100 pattern.
+Every claim is now computed from the run itself:
+
+- **Errors:** false alarms vs missed attacks, counted per agent.
+- **Ratio rule:** the direction of each significant difference.
+- **Agents:** whether any pair differs significantly, and which agent is better.
+- **Calibration:** under-confidence is detected when the ECE exceeds the error
+  rate. Previously the text named the best-calibrated agent as if it were the
+  best system overall.
+- **Memory weighting:** a best setting that is not the deployed one is
+  reported as a sensitivity result.
+- **Temperature:** noise thresholds are computed per agent.
+- **Cost:** the trade-off between the most accurate agent and the fastest.
+- **Separable samples:** when the ratio rule is perfect, the Discussion and
+  the threats to validity say what that sample cannot test.
+
+The deck follows the same rules.
+
+`results_section_A_n100/` and `results_section_A_n200/` hold the sections for
+both runs, each with a compiled preview. The matching decks and Overleaf zips
+are in `presentation/`.
+
 ### 7. Run order
 
 ```
-python selftest_v34.py              # fingerprint dd5c096b, 248 passed
+python selftest_v34.py              # fingerprint dd5c096b, 255 passed
 python integration_test_v34.py      # 41 passed
 python healthcheck_v34.py --n 100
 python simple_run_v6_triple_llm_v34.py   # ends with paper tables, deck and Results section

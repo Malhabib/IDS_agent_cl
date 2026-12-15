@@ -1,0 +1,18 @@
+\begin{table}[tbp]
+\centering
+\caption{Execution time per session (layout of IDS-Agent Table 10), 200 sessions. ML + XAI: preprocessing, the seven classifiers, SHAP, LIME and retrieval, without the LLM. Stage 1 is the analysis call, Stage 2 the decision call.}
+\label{tab:time}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrr}
+\toprule
+Time per session & ML + XAI & Llama3 & Qwen3.5 & GLM-4.7-flash \\
+\midrule
+Mean (s) & 5.16 & 113.33 & 610.56 & 1274.53 \\
+Median (s) & 4.20 & 106.98 & 540.90 & 1090.55 \\
+Stage 1 mean (s) & n/a & 73.6 & 382.7 & 808.1 \\
+Stage 2 mean (s) & n/a & 35.7 & 223.1 & 462.8 \\
+Total (h) & 0.29 & 6.30 & 33.92 & 70.81 \\
+\bottomrule
+\end{tabular}
+\end{table}

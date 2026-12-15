@@ -575,12 +575,13 @@ def s_headline(D, F):
                      f"{f2(F.v('Majority Vote', 'Acc'))}. "
                      + (f"On the {F.n - (F.hard or 0)} standard sessions (excluding the "
                         f"{F.hard} hard counterexamples) the agents reach "
-                        f"{f2(min(std.values()))}-{f2(max(std.values()))}. " if std else "")
+                        f"{f2(min(std.values()))}-{f2(max(std.values()))}. " if std and F.hard
+                        else "")
                      + f"{len(sig_maj)} of {len(F.agents)} agents are significantly better "
                        f"than the majority vote (McNemar exact test, p < 0.05)."))
     tiles = [(f2(bacc), f"Best agent accuracy, all {F.n} sessions"
               f" ({names_join(F.short[a] for a in F.agents if acc[a] == bacc)})", TEAL)]
-    if std:
+    if std and F.hard:
         tiles.append((f2(max(std.values())), f"Agent accuracy on the {F.n - F.hard} "
                                              f"standard sessions", TEAL))
     if 'Majority Vote' in F.det:
@@ -789,13 +790,24 @@ def s_confusion(D, F):
         pts.append(f"Agents miss {names_join(missed)} attacks "
                    f"({names_join(F.short[a] for a in F.agents)}).")
         fps = [int(num(F.det[a]['FP'])) for a in F.agents]
-        pts.append(f"Their errors are false alarms: **{min(fps)}–{max(fps)}** normal sessions "
-                   f"flagged" + (f", almost all of them hard counterexamples." if F.hard else "."))
+        fns = [int(num(F.det[a]['FN'])) for a in F.agents]
+        if sum(fps) > 1.5 * sum(fns):
+            pts.append(f"Their errors are mostly false alarms: **{min(fps)}–{max(fps)}** normal "
+                       f"sessions flagged" + (", most of them hard counterexamples." if F.hard
+                                              else "."))
+        elif sum(fns) > 1.5 * sum(fps):
+            pts.append(f"Their errors are mostly missed attacks; false alarms: "
+                       f"{names_join(str(x) for x in fps)}.")
+        elif sum(fps) + sum(fns):
+            pts.append(f"Their errors are split between false alarms "
+                       f"({names_join(str(x) for x in fps)}) and missed attacks.")
+        else:
+            pts.append("No agent makes an error on this sample.")
     D.findings(s, pts)
 
 
 def s_split(D, F):
-    if not F.split:
+    if not F.split or not F.hard:          # nothing to separate
         return
     sysn = [m for m in ['Majority Vote', RATIO, 'LLM ensemble'] if m in F.split] + \
         [a for a in F.agents if a in F.split]
@@ -877,6 +889,21 @@ def parse_ci(s):
     return tuple(float(g) for g in m.groups()) if m else None
 
 
+def sig_pairs(F):
+    """Agent pairs whose McNemar test is significant, as (better, worse, p)."""
+    out = []
+    for r in F.T.dicts('table_llm_agreement'):
+        if not str(r.get('Significant', '')).lower().startswith('y'):
+            continue
+        a, b = [x.strip() for x in r['Pair'].split(' vs ')]
+        fa = next((x for x in F.agents if F.short[x] == a), None)
+        fb = next((x for x in F.agents if F.short[x] == b), None)
+        if fa and fb:
+            hi, lo = (a, b) if (F.v(fa, 'Acc') or 0) >= (F.v(fb, 'Acc') or 0) else (b, a)
+            out.append((hi, lo, num(r['McNemar p'])))
+    return out
+
+
 def fleiss(F):
     tab = F.T.get('table_llm_agreement')
     for n in (tab or {}).get('notes', []):
@@ -894,8 +921,8 @@ def s_stats(D, F):
     sig_maj = [a for a in ag if st[a].get('maj', {}).get('sig')]
     sig_ml = [a for a in ag if st[a].get('ml', {}).get('sig')]
     ml_name = next((st[a].get('ml_name') for a in ag if st[a].get('ml_name')), 'best ML')
-    title = ("The gains are statistically significant against the majority vote and the "
-             "best classifier" if len(sig_maj) == len(ag) and len(sig_ml) == len(ag)
+    title = ("The gains over the majority vote and the best classifier are statistically "
+             "significant" if len(sig_maj) == len(ag) and len(sig_ml) == len(ag)
              else "Confidence intervals and paired significance tests")
     s = D.new('Statistical robustness', title,
               notes=("95% confidence intervals from 2,000 paired bootstrap resamples of the "
@@ -957,9 +984,18 @@ def s_stats(D, F):
     pts = [f"**{len(sig_maj)} of {len(ag)}** agents beat the majority vote and "
            f"**{len(sig_ml)} of {len(ag)}** beat the best classifier ({ml_name}) "
            f"(exact McNemar, p < 0.05; shaded)."]
-    ratio_sig = [a for a in ag if st[a].get('ratio', {}).get('sig')]
-    pts.append(f"Against the ratio rule: {len(ratio_sig)} significant difference(s). The "
-               f"agents and the rule largely make the same decisions.")
+    worse = [F.short[a] for a in ag if st[a].get('ratio', {}).get('sig')
+             and st[a]['ratio']['b'] < st[a]['ratio']['c']]
+    better = [F.short[a] for a in ag if st[a].get('ratio', {}).get('sig')
+              and st[a]['ratio']['b'] > st[a]['ratio']['c']]
+    if not worse and not better:
+        pts.append("No agent differs significantly from the ratio rule: the agents and the "
+                   "rule largely make the same decisions.")
+    else:
+        pts.append(("**" + names_join(worse) + "** is significantly less accurate than the "
+                    "ratio rule. " if worse else "")
+                   + (names_join(better) + " is significantly more accurate than it."
+                      if better else ""))
     if ag and st[ag[0]].get('acc'):
         w = [st[a]['acc'][2] - st[a]['acc'][1] for a in ag if st[a].get('acc')]
         pts.append(f"CI width ≈ {f2(sum(w) / len(w))} at n = {F.n}: more sessions or seeds "
@@ -978,8 +1014,14 @@ def s_agreement(D, F):
         a, b = [x.strip() for x in r['Pair'].split(' vs ')]
         kap[(a, b)] = kap[(b, a)] = num(r[KAPPA])
     fk = fleiss(F)
-    title = (f"The three agents reach the same verdicts (Fleiss' κ = {f2(fk, 3)})"
-             if fk is not None and fk >= 0.8 else "Agreement between the LLM agents")
+    sp = sig_pairs(F)
+    if fk is not None and fk >= 0.8 and not sp:
+        title = f"The three agents reach the same verdicts (Fleiss' κ = {f2(fk, 3)})"
+    elif fk is not None and sp:
+        title = (f"The agents agree on most sessions (Fleiss' κ = {f2(fk, 3)}), but "
+                 f"{sp[0][0]} beats {sp[0][1]}")
+    else:
+        title = "Agreement between the LLM agents"
     s = D.new('Statistical robustness', title,
               notes=("Pairwise Cohen's kappa and McNemar tests between the agents. "
                      + ' '.join(f"{r['Pair']}: kappa {r.get(KAPPA)}, "
@@ -1003,12 +1045,17 @@ def s_agreement(D, F):
     if fk is not None:
         D.stat(s, f2(fk, 3), "Fleiss' κ across all agents", 0.6, 4.95, 3.6, 1.85)
     disagree = [(r['Pair'], int(num(r['b']) + num(r['c']))) for r in rows]
-    pts = [f"Pairwise κ **{f2(min(kap.values()), 3)}–{f2(max(kap.values()), 3)}**; no pair "
-           f"differs significantly (McNemar)." if kap else "Pairwise agreement."]
+    pts = [f"Pairwise κ **{f2(min(kap.values()), 3)}–{f2(max(kap.values()), 3)}**."
+           if kap else "Pairwise agreement."]
     pts.append("Disagreements: " + '; '.join(f"{p.replace(' vs ', '/')} {k}" for p, k in disagree)
                + " sessions.")
-    pts.append("The decision is carried by the shared evidence, so the result does not hinge "
-               "on one particular LLM.")
+    if sp:
+        pts += [f"**{hi}** is significantly more accurate than {lo} (McNemar p = {p:.3f})."
+                for hi, lo, p in sp]
+        pts.append("The model choice matters, even though the agents share the same evidence.")
+    else:
+        pts.append("No pair differs significantly: the decision is carried by the shared "
+                   "evidence, so the result does not hinge on one particular LLM.")
     D.findings(s, pts)
 
 
@@ -1023,7 +1070,7 @@ def s_calibration(D, F):
     aurc = [num(by[n]['AURC']) for n in sysn]
     ag = [a for a in F.agents if a in by]
     best = min(ag, key=lambda a: num(by[a]['ECE'])) if ag else None
-    title = (f"{F.short[best]} is the best-calibrated model (ECE {by[best]['ECE']})"
+    title = (f"{F.short[best]} is the best-calibrated agent (ECE {by[best]['ECE']})"
              if best else "Calibration and selective prediction")
     s = D.new('Statistical robustness', title,
               notes=("Calibration compares the confidence a model states in its verdict with "
@@ -1199,10 +1246,14 @@ def s_table9(D, F):
             col_w=[0.75, 0.75, 1.15, 1.2, 1.05, 0.9, 0.7, 1.6], row_h=0.3, name='Table 9')
     worst = min(rows, key=lambda r: num(r[5]))
     pts = [f"Best: λ1 = {str(best[0]).rstrip('*')}, λ2 = {best[1]} (F1 **{best[5]}%**)."]
-    pts.append(f"Weighting recency heavily (λ1 = {str(worst[0]).rstrip('*')}) is worst: F1 "
-               f"{worst[5]}%. Similar past cases matter more than recent ones.")
-    if dep:
-        pts.append(f"* = deployed setting (λ1 = 0.3, λ2 = 0.7), taken from the main run.")
+    pts.append(f"Lowest: λ1 = {str(worst[0]).rstrip('*')} (F1 {worst[5]}%)."
+               + (" Similar past cases matter more than recent ones." if worst is rows[-1]
+                  else ""))
+    if dep and best is not dep:
+        pts.append(f"The deployed setting (λ1 = 0.3) gives {dep[5]}%. The best setting was "
+                   f"found on the test sessions, so it is a sensitivity result, not a re-tuning.")
+    elif dep:
+        pts.append("* = deployed setting (λ1 = 0.3, λ2 = 0.7), taken from the main run.")
     D.findings(s, pts)
 
 
@@ -1233,8 +1284,14 @@ def s_table10(D, F):
     for l, v in llm:
         tt = total[labels.index(l)]
         pts.append(f"**{l}**: {v:.0f} s per session ({tt:.1f} h for {F.n} sessions).")
-    pts.append("Accuracy is similar across agents, so the fastest agent is the practical "
-               "choice for deployment.")
+    accs = {F.short[a]: F.v(a, 'Acc') for a in F.agents}
+    fast = min(llm, key=lambda p: p[1])[0]
+    top = max(accs, key=accs.get) if accs else None
+    if top and fast != top and accs.get(fast, 0) < accs[top]:
+        pts.append(f"The most accurate agent ({top}, {f2(accs[top], 3)}) is not the fastest "
+                   f"({fast}, {f2(accs.get(fast), 3)}): a trade-off between accuracy and time.")
+    else:
+        pts.append(f"{fast} is both the fastest and among the most accurate agents.")
     D.findings(s, pts)
 
 
@@ -1260,8 +1317,13 @@ def s_zones(D, F):
         is_far = heads[c].endswith('FAR')
         good = (1 - x) if is_far else x
         return (mix("F6D7DA", "CFE8E6", good), INK)
-    s = D.new('Inside the agent', 'By difficulty zone: attacks are always caught; the false '
-                                  'alarms sit in attack-like zones',
+    zdr = [num(r.get(f"{F.short[a]} DR")) for r in rows for a in F.agents
+           if num(r.get(f"{F.short[a]} DR")) is not None]
+    mdr = [num(r.get('Majority DR')) for r in rows if num(r.get('Majority DR')) is not None]
+    ztitle = (f"By difficulty zone: the agents detect {f2(min(zdr))}–{f2(max(zdr))} of the "
+              f"attacks in every zone, the majority vote as little as {f2(min(mdr))}"
+              if zdr and mdr else "Results by difficulty zone")
+    s = D.new('Inside the agent', ztitle,
               notes=("Results by difficulty zone of the delivered/requested ratio: detection "
                      "rate (DR) on each zone's attacks and false-alarm rate (FAR) on its "
                      "normals. " + ' '.join(
@@ -1275,7 +1337,13 @@ def s_zones(D, F):
     pts = []
     easy_n = next((r for r in rows if r['Zone'] == 'EASY_NORMAL'), None)
     if easy_n:
-        pts.append(f"Easy normal sessions ({easy_n['n']}): **no false alarms** from any agent.")
+        efar = {F.short[a]: num(easy_n.get(f"{F.short[a]} FAR")) for a in F.agents
+                if num(easy_n.get(f"{F.short[a]} FAR")) is not None}
+        raised = {a: v for a, v in efar.items() if v > 0}
+        pts.append(f"Easy normal sessions ({easy_n['n']}): **no false alarms** from any agent."
+                   if not raised else
+                   f"Easy normal sessions ({easy_n['n']}): false alarms only from "
+                   + names_join(f"{a} ({v:.3f})" for a, v in raised.items()) + ".")
     hard_z = [r for r in rows if num(r['Normals']) and r['Zone'] != 'EASY_NORMAL'
               and num(r['Attacks'])]
     if hard_z:
@@ -1512,6 +1580,11 @@ def s_limits(D, F):
                       + (f" ({names_join(same)} matches its confusion matrix)" if same else "")
                       + ". Their value is in recovering attacks the classifiers miss and in "
                         "explaining the decision."))
+    if not F.hard and RATIO in F.det and (F.v(RATIO, 'Acc') or 0) >= 0.995:
+        cards.append(("Separable sample", "The delivery ratio alone separates the classes in "
+                                          "this sample (the ratio rule scores 1.00). Reasoning "
+                                          "beyond that threshold needs the stratified design "
+                                          "with hard counterexamples."))
     prov = F.T.dicts('table_provenance_and_retrieval')
     if prov and all((num(r.get('RAG passages/session')) or 0) == 0 for r in prov
                     if r.get('RAG') == 'on'):
@@ -1519,9 +1592,12 @@ def s_limits(D, F):
                                              "domain knowledge. Build the knowledge base before "
                                              "claiming retrieval-augmented generation."))
     tab10 = F.T.get('table10_execution_time')
-    cards.append(("Scale and cost", f"One seed, n = {F.n}: confidence intervals are about "
-                                    f"±0.07. LLM reasoning costs minutes per session on the "
-                                    f"test hardware; repeat with more seeds."))
+    st_ = T_stats(F)
+    half = [(e['acc'][2] - e['acc'][1]) / 2 for e in st_.values() if e.get('acc')]
+    ci = f"about ±{max(half):.2f}" if half else "wide"
+    cards.append(("Scale and cost", f"One seed, n = {F.n}: accuracy intervals are {ci}. LLM "
+                                    f"reasoning costs minutes per session on the test "
+                                    f"hardware; repeat with more seeds."))
     for i, (head, body) in enumerate(cards[:4]):
         r, c = divmod(i, 2)
         x, y = 0.6 + c * 6.17, 1.65 + r * 2.65
@@ -1543,21 +1619,28 @@ def s_conclusions(D, F):
                      f"{f2(F.v('Majority Vote', 'Acc'))} for the ML majority vote, and detect "
                      f"{f2(min(F.v(a, 'Recall/DR') for a in F.agents))}–"
                      f"{f2(max(F.v(a, 'Recall/DR') for a in F.agents))} of attacks.")
-    if F.split:
+    if F.split and F.hard:
         ag = [a for a in F.agents if a in F.split]
         items.append(f"On standard sessions they are near-perfect "
                      f"({f2(min(num(F.split[a]['Std Acc']) for a in ag))}–"
                      f"{f2(max(num(F.split[a]['Std Acc']) for a in ag))}); their errors are "
                      f"the hard counterexamples.")
     fk = fleiss(F)
-    if fk is not None:
+    sp = sig_pairs(F)
+    if fk is not None and not sp:
         items.append(f"The three LLMs agree (Fleiss' κ = {f2(fk, 3)}): the evidence, not the "
                      f"model, carries the decision, so the fastest model can be deployed.")
+    elif fk is not None:
+        items.append(f"The LLMs agree on most sessions (Fleiss' κ = {f2(fk, 3)}), but "
+                     f"{sp[0][0]} is significantly more accurate than {sp[0][1]}: the model "
+                     f"choice matters.")
     if F.T.find('table8b_'):
         items.append("Sensitivity can be set in natural language, moving the operating point "
                      "as the IDS-Agent paper describes.")
-    items.append("Next: a real knowledge base for RAG, several sampling seeds, and a study of "
-                 "the hard counterexamples.")
+    items.append(("Next: a real knowledge base for RAG, several sampling seeds, and a study of "
+                  "the hard counterexamples.") if F.hard else
+                 ("Next: the stratified design with hard counterexamples, several sampling "
+                  "seeds, and a real knowledge base for RAG."))
     for i, it in enumerate(items[:5]):
         y = 2.15 + i * 0.95
         D.box(s, str(i + 1), 0.8, y, 0.6, 0.6, TEAL, size=18)
@@ -1700,7 +1783,7 @@ def main(argv=None):
                     help='use only the given results files, not the run\'s experiment files')
     ap.add_argument('--run', default=None, help='run tag to present, e.g. A_seed42')
     a = ap.parse_args(argv)
-    print(f"  {os.path.basename(__file__)} (V34 build 2026-12-15d)")
+    print(f"  {os.path.basename(__file__)} (V34 build 2026-12-15e)")
     paper_dir = a.paper_dir
     if a.files:
         _require_siblings(['paper_metrics_v34.py', 'llm_eval_metrics_v34.py'])

@@ -657,7 +657,7 @@ class Section:
 
     def fig_split(self):
         F, plt = self.F, _plt()
-        if not F.split:
+        if not F.split or not F.hard:        # no hard counterexamples: nothing to separate
             return
         systems = [m for m in ('Majority Vote', RATIO) if m in F.split] + \
             [a for a in self.ag if a in F.split]
@@ -909,7 +909,7 @@ class Section:
         ax.set_xlabel('$\\lambda_1$ (recency weight); $\\lambda_2 = 1-\\lambda_1$')
         ax.set_ylabel('Score (%)')
         ax.set_xticks(lam1)
-        ax.legend(ncol=2, loc='lower left', handletextpad=0.3)
+        ax.legend(ncol=2, loc='best', handletextpad=0.3)
         name = _save(fig, self.fig_dir, 'fig_lambda')
         a = agent_of_caption(t['caption'])
         cap = (f"Effect of the long-term-memory weights on the {tex(a)} agent (layout of "
@@ -1053,6 +1053,11 @@ class Section:
         return f"{kind}~\\ref{{{label}}}" if label in self.art else ''
 
     def text(self):
+        """
+        The section text. Every claim is computed from this run: no sentence
+        assumes an outcome (which agent is best, whether errors are false alarms
+        or misses, whether agents differ, whether hard counterexamples exist).
+        """
         F, ag, sh, st = self.F, self.ag, self.sh, self.st
         P = []
         add = P.append
@@ -1061,8 +1066,21 @@ class Section:
         mcc = {a: self.v(a, 'MCC') for a in ag}
         dr = {a: self.v(a, 'Recall/DR') for a in ag}
         far = {a: self.v(a, 'FAR') for a in ag}
+        fp = {a: int(num(F.det[a]['FP'])) for a in ag}
+        fn = {a: int(num(F.det[a]['FN'])) for a in ag}
         maj = 'Majority Vote' in F.det
         bm = F.best_ml
+        rule_acc = self.v(RATIO, 'Acc') if RATIO in F.det else None
+        rule_perfect = rule_acc is not None and rule_acc >= 0.995
+        best_a = max(ag, key=lambda a: (acc[a], mcc[a]))
+        prov = F.T.dicts('table_provenance_and_retrieval')
+        fallback = {r['Agent']: int(num(r['ML fallback']) or 0) for r in prov}
+
+        def p_txt(p):
+            return "$p < 0.001$" if p < 0.001 else f"$p = {p:.3f}$"
+
+        def p_max(ps):
+            return "$p < 0.001$" if max(ps) < 0.001 else f"$p \\le {max(ps):.3f}$"
 
         add(r"\section{Results}\label{sec:results}")
         add(f"This section evaluates the three LLM agents ({names}) in Scenario~{F.scenario}, "
@@ -1072,18 +1090,19 @@ class Section:
             f"{F.n} charging sessions ({F.attacks} attacks and {F.normals} normal sessions), "
             f"and Attack is the positive class throughout.")
 
-        # ── sample ──
+        # ── sample ──────────────────────────────────────────────────────────
         add(r"\subsection{Evaluation sample}\label{sec:res-sample}")
         if F.hard:
-            m = re.search(r'\((\d+) normal[^,]*, (\d+) attack', str(F.comp.get('Hard counterexamples', '')))
+            m = re.search(r'\((\d+) normal[^,]*, (\d+) attack',
+                          str(F.comp.get('Hard counterexamples', '')))
             hn, ha = (int(m.group(1)), int(m.group(2))) if m else (F.hard, 0)
             what = []
             if hn:
-                what.append(f"{hn} normal session{'s' if hn != 1 else ''} that delivered more "
-                            f"than 1.3 times the requested energy")
+                what.append(f"{words(hn)} normal session{'s' if hn != 1 else ''} that delivered "
+                            f"more than 1.3 times the requested energy")
             if ha:
-                what.append(f"{ha} attack{'s' if ha != 1 else ''} whose delivery ratio lies in "
-                            f"the normal band of 0.8 to 1.2")
+                what.append(f"{words(ha)} attack{'s' if ha != 1 else ''} whose delivery ratio "
+                            f"lies in the normal band of 0.8 to 1.2")
             add(f"The sample was drawn with the stratified design (seed {F.seed}). This design "
                 f"adds every hard counterexample available in the test split, that is, every "
                 f"session whose label contradicts its delivery ratio (delivered divided by "
@@ -1093,26 +1112,48 @@ class Section:
                 f"delivery ratio scores close to 100\\%, which leaves nothing to compare. "
                 f"Section~\\ref{{sec:res-errors}} reports every system with and without them.")
         else:
-            add(f"The sample is a class-proportional draw (seed {F.seed}) and contains no hard "
-                f"counterexample, i.e.\\ no session whose label contradicts its delivery ratio.")
+            s = (f"The sample is a class-proportional draw (seed {F.seed}) and contains no hard "
+                 f"counterexample, that is, no session whose label contradicts its delivery "
+                 f"ratio (delivered divided by requested energy).")
+            if rule_perfect:
+                s += (" Every attack in it delivered more than 1.3 times the requested energy "
+                      "and no normal session did, so the classes are separable by that single "
+                      "ratio. Section~\\ref{sec:res-discussion} returns to what this means for "
+                      "the comparison.")
+            add(s)
 
-        # ── detection ──
+        # ── detection ───────────────────────────────────────────────────────
         add(r"\subsection{Detection performance}\label{sec:res-detection}")
         s = (f"{self.ref('tab:detection')} lists the detection metrics of every system, and "
              f"{self.ref('fig:detection')} compares the agents with the strongest baselines. "
              f"The agents reach an accuracy of {rng(min(acc.values()), max(acc.values()))} and "
-             f"an MCC of {rng(min(mcc.values()), max(mcc.values()))}.")
+             f"an MCC of {rng(min(mcc.values()), max(mcc.values()))}; {sh[best_a]} is the "
+             f"most accurate ({f(acc[best_a], 3)}).")
         if bm and maj:
-            s += (f" The best single classifier, {tex(bm)}, reaches {f(self.v(bm, 'Acc'))} and "
-                  f"{f(self.v(bm, 'MCC'))}, and the majority vote of the seven classifiers "
-                  f"reaches {f(self.v('Majority Vote', 'Acc'))} and "
-                  f"{f(self.v('Majority Vote', 'MCC'))}. Most of the difference lies in the "
-                  f"attack class. The majority vote detects "
-                  f"{pct(self.v('Majority Vote', 'Recall/DR'))} of the attacks, whereas the "
-                  f"agents detect {rng(min(dr.values()) * 100, max(dr.values()) * 100, 0)}\\%. "
-                  f"The price is a higher false-alarm rate: "
-                  f"{rng(min(far.values()), max(far.values()))} for the agents against "
-                  f"{f(self.v('Majority Vote', 'FAR'))} for the majority vote.")
+            mfar = self.v('Majority Vote', 'FAR')
+            s += (f" The best single classifier by macro-F1, {tex(bm)}, reaches "
+                  f"{f(self.v(bm, 'Acc'))} and "
+                  f"an MCC of {f(self.v(bm, 'MCC'))}, and the majority vote of the seven "
+                  f"classifiers {f(self.v('Majority Vote', 'Acc'))} and "
+                  f"{f(self.v('Majority Vote', 'MCC'))}. The difference lies in the attack "
+                  f"class: the majority vote detects {pct(self.v('Majority Vote', 'Recall/DR'))} "
+                  f"of the attacks, the agents {prng(min(dr.values()), max(dr.values()))}.")
+            higher = [a for a in ag if far[a] > mfar + 0.01]
+            if not higher:
+                s += (f" They do so without more false alarms: their false-alarm rate is "
+                      f"{rng(min(far.values()), max(far.values()))} against {f(mfar)} for the "
+                      f"majority vote.")
+            elif len(higher) == len(ag):
+                s += (f" The agents pay for this with a higher false-alarm rate "
+                      f"({rng(min(far.values()), max(far.values()))} against {f(mfar)}).")
+            else:
+                rest = [a for a in ag if a not in higher]
+                s += (f" Only {join(sh[a] for a in higher)} "
+                      f"{'raises' if len(higher) == 1 else 'raise'} more false alarms than the "
+                      f"majority vote ({join(f(far[a]) for a in higher)} against {f(mfar)}); "
+                      f"{join(sh[a] for a in rest)} "
+                      f"{'stays' if len(rest) == 1 else 'stay'} at "
+                      f"{rng(min(far[a] for a in rest), max(far[a] for a in rest))}.")
         const = [m for m in F.ml if self.v(m, 'Recall/DR') == 0 and self.v(m, 'FAR') == 0]
         if const:
             s += (f" {join(const)} predict Normal for every session in this sample, so their "
@@ -1129,32 +1170,58 @@ class Section:
             ag_att = [num(att.get(a)) for a in ag if num(att.get(a)) is not None]
             ag_nor = [num(nor.get(a)) for a in ag if num(nor.get(a)) is not None]
             add(f"{self.ref('tab:perclass')} gives the per-class F-scores in the layout of "
-                f"the IDS-Agent study. The attack class separates the systems. Its F-score "
-                f"is at most {f(ml_att)} for the classifiers and "
-                f"{rng(min(ag_att), max(ag_att))} for the agents, while the normal class "
-                f"rises from {f(num(nor.get('Majority Vote')))} for the majority vote to "
+                f"the IDS-Agent study. The attack class separates the systems: its F-score is "
+                f"at most {f(ml_att)} for the classifiers and {rng(min(ag_att), max(ag_att))} "
+                f"for the agents. For the normal class the majority vote reaches "
+                f"{f(num(nor.get('Majority Vote')))} and the agents "
                 f"{rng(min(ag_nor), max(ag_nor))}.")
-        if RATIO in F.det:
+        if rule_acc is not None:
             same = [sh[a] for a in ag if F.det[a]['TP'] == F.det[RATIO]['TP']
                     and F.det[a]['FP'] == F.det[RATIO]['FP']]
-            add(f"The one-line rule that flags a session when its delivery ratio exceeds 1.3 "
-                f"reaches an accuracy of {f(self.v(RATIO, 'Acc'))}"
-                + (f", with the same confusion matrix as {join(same)}" if same else '')
-                + ". None of the seven classifiers recovers this rule, because the delivery "
-                  "ratio is not one of their input features. The agents receive the raw "
-                  "requested and delivered energy, compute the ratio in their reasoning and "
-                  "use it to overrule the classifiers when the two disagree.")
+            s = (f"The one-line rule that flags a session when its delivery ratio exceeds 1.3 "
+                 f"reaches an accuracy of {f(rule_acc, 3)}"
+                 + (f", with the same confusion matrix as {join(same)}" if same else '') + ".")
+            s += (" None of the seven classifiers recovers this rule, because the delivery ratio "
+                  "is not one of their input features. The agents receive the raw requested and "
+                  "delivered energy, compute the ratio in their reasoning and use it to overrule "
+                  "the classifiers when the two disagree.")
+            add(s)
 
-        # ── errors ──
+        # ── errors ──────────────────────────────────────────────────────────
         add(r"\subsection{Error analysis}\label{sec:res-errors}")
         if maj:
             md = F.det['Majority Vote']
-            fps = [int(num(F.det[a]['FP'])) for a in ag]
-            add(f"{self.ref('fig:confusion')} shows the confusion matrices. The majority vote "
-                f"misses {md['FN']} of the {F.attacks} attacks. The agents miss "
-                f"{join(str(F.det[a]['FN']) for a in ag)} ({names}), and nearly all of their "
-                f"errors are false alarms on {rng(min(fps), max(fps), 0)} normal sessions.")
-        if F.split:
+            per = []
+            for a in sorted(ag, key=lambda a: fp[a] + fn[a]):
+                if fp[a] + fn[a] == 0:
+                    per.append(f"{sh[a]} makes no error")
+                else:
+                    bits = []
+                    if fn[a]:
+                        bits.append(f"misses {words(fn[a])} attack{'s' if fn[a] != 1 else ''}")
+                    if fp[a]:
+                        bits.append(f"raises {words(fp[a])} false alarm{'s' if fp[a] != 1 else ''}")
+                    elif fn[a]:
+                        bits.append("raises no false alarm")
+                    per.append(f"{sh[a]} " + " and ".join(bits))
+            s = (f"{self.ref('fig:confusion')} shows the confusion matrices. The majority vote "
+                 f"misses {md['FN']} of the {F.attacks} attacks and raises {md['FP']} false "
+                 f"alarm{'s' if int(num(md['FP'])) != 1 else ''}. " + '; '.join(per) + ".")
+            tfp, tfn = sum(fp.values()), sum(fn.values())
+            if tfp + tfn:
+                s += (" Across the agents, most errors are false alarms." if tfp > 1.5 * tfn else
+                      " Across the agents, most errors are missed attacks." if tfn > 1.5 * tfp else
+                      " The agents' errors are split between false alarms and missed attacks.")
+            fb = [a for a in ag if fn[a] and fallback.get(sh[a])]
+            if fb:
+                s += (" " + join(f"{sh[a]} decided {words(fallback[sh[a]])} session"
+                                 f"{'s' if fallback[sh[a]] != 1 else ''} by the ML majority vote"
+                                 for a in fb)
+                      + " (Section~\\ref{sec:res-provenance}), which detects few attacks; some "
+                        "of the missed attacks may come from those sessions. The per-session "
+                        "file error\\_analysis.csv shows the source of each verdict.")
+            add(s)
+        if F.hard and F.split:
             sp = F.split
             ags = [a for a in ag if a in sp]
             nh = int(num(sp[ags[0]]['Hard n']))
@@ -1175,33 +1242,42 @@ class Section:
                       f"{sp['Majority Vote']['Hard correct']} of them, but on the standard "
                       f"sessions it detects only {pct(num(sp['Majority Vote']['Std DR']))} of "
                       f"the attacks.")
-            s += (" The agents' remaining errors are therefore the sessions in which the "
-                  "physical evidence and the label disagree. These sessions also explain the "
-                  "gap between the overall accuracy and the accuracy on standard sessions.")
+            if max(hc) <= nh / 2:
+                s += (" Most of the agents' errors are therefore sessions in which the physical "
+                      "evidence and the label disagree, and these sessions explain the gap "
+                      "between the overall accuracy and the accuracy on standard sessions.")
             add(s)
         zones = F.T.dicts('table_difficulty_zones')
         if zones and 'fig:zones' in self.art:
-            en = next((r for r in zones if r['Zone'] == 'EASY_NORMAL'), None)
-            hz = [r for r in zones if num(r['Normals']) and num(r['Attacks'])]
-            s = f"{self.ref('fig:zones')} gives the same picture by difficulty zone."
-            if en:
-                fars = [num(en.get(f"{sh[a]} FAR")) for a in ag]
-                if all(x == 0 for x in fars if x is not None):
-                    s += (f" In the easy-normal zone ({en['Normals']} sessions) no agent raises "
-                          f"a false alarm.")
-            if hz:
-                drs = [num(r.get(f"{sh[a]} DR")) for r in hz for a in ag
-                       if num(r.get(f"{sh[a]} DR")) is not None]
-                mdr = [num(r.get('Majority DR')) for r in hz if num(r.get('Majority DR')) is not None]
-                s += (f" In the zones that contain both classes ("
-                      + '; '.join(f"{r['Zone'].replace('_', ' ').lower()}: {r['Attacks']} "
-                                  f"attacks, {r['Normals']} normal" for r in hz)
-                      + f"), the agents detect {prng(min(drs), max(drs))} of the attacks"
-                      + (f" against {prng(min(mdr), max(mdr))} for the majority vote" if mdr else '')
-                      + ", and they also flag most of the normal sessions there.")
+            s = f"{self.ref('fig:zones')} breaks the results down by difficulty zone."
+            az = [r for r in zones if num(r['Attacks'])]
+            nz = [r for r in zones if num(r['Normals'])]
+            if az:
+                parts = []
+                for r in az:
+                    drs = [num(r.get(f"{sh[a]} DR")) for a in ag if num(r.get(f"{sh[a]} DR")) is not None]
+                    mdr = num(r.get('Majority DR'))
+                    parts.append(f"{r['Zone'].replace('_', ' ').lower()} ({r['Attacks']} attacks): "
+                                 f"{prng(min(drs), max(drs))} for the agents"
+                                 + (f" against {pct(mdr)} for the majority vote" if mdr is not None else ''))
+                s += " Detection rate by zone: " + "; ".join(parts) + "."
+            if nz:
+                parts = []
+                for r in nz:
+                    fars = [num(r.get(f"{sh[a]} FAR")) for a in ag if num(r.get(f"{sh[a]} FAR")) is not None]
+                    if not fars:
+                        continue
+                    label = r['Zone'].replace('_', ' ').lower()
+                    parts.append(f"{label} ({r['Normals']} normal sessions): "
+                                 + ("no false alarm from any agent" if max(fars) == 0 else
+                                    f"a false-alarm rate of {rng(min(fars), max(fars))}"))
+                if parts:
+                    s += " On the normal sessions: " + "; ".join(parts) + "."
             add(s)
 
-        # ── statistics and agreement ──
+        # ── statistics and agreement ────────────────────────────────────────
+        agr = F.T.dicts('table_llm_agreement')
+        sig_pairs = [r for r in agr if str(r.get('Significant', '')).lower().startswith('y')]
         if st:
             add(r"\subsection{Statistical significance and agreement}\label{sec:res-stats}")
             sig_m = [a for a in ag if st.get(a, {}).get('maj', {}).get('sig')]
@@ -1209,50 +1285,80 @@ class Section:
             mln = next((st[a].get('ml_name') for a in ag if st.get(a, {}).get('ml_name')), bm)
             pm = [st[a]['maj']['p'] for a in ag if st.get(a, {}).get('maj')]
             pb = [st[a]['ml']['p'] for a in ag if st.get(a, {}).get('ml')]
-            pr = [st[a]['ratio']['p'] for a in ag if st.get(a, {}).get('ratio')]
-            widths = [st[a]['acc'][2] - st[a]['acc'][1] for a in ag if st.get(a, {}).get('acc')]
             s = (f"{self.ref('tab:stats')} reports bootstrap confidence intervals and exact "
-                 f"McNemar tests on the paired decisions. "
-                 + (f"All {words(len(ag))} agents are" if len(sig_m) == len(ag)
-                    else f"{words(len(sig_m)).capitalize()} of the {words(len(ag))} agents are")
-                 + f" significantly more accurate than the majority vote "
-                   f"($p \\le {max(pm):.3f}$)" if pm else '')
-            if pb:
-                s += (f" and than {tex(mln)} ($p \\le {max(pb):.3f}$)" if len(sig_b) == len(ag)
-                      else f"; {words(len(sig_b))} are significantly more accurate than "
-                           f"{tex(mln)}")
-            s += "."
-            if pr:
-                s += (f" No agent differs significantly from the ratio rule (smallest "
-                      f"$p = {min(pr):.3f}$)." if not any(st[a].get('ratio', {}).get('sig')
-                                                         for a in ag) else
-                      " Some agents differ significantly from the ratio rule.")
-            if widths:
-                s += (f" The accuracy intervals are about {f(sum(widths) / len(widths))} wide at "
-                      f"$n = {F.n}$, so the three agents cannot be ranked against each other on "
-                      f"this sample.")
+                 f"McNemar tests on the paired decisions.")
+            if pm:
+                s += (f" {('All ' + words(len(ag))) if len(sig_m) == len(ag) else words(len(sig_m)).capitalize() + ' of the ' + words(len(ag))} "
+                      f"agents are significantly more accurate than the majority vote "
+                      f"({p_max([st[a]['maj']['p'] for a in sig_m]) if sig_m else ''})"
+                      .replace(' ()', ''))
+                if pb:
+                    s += (f" and than {tex(mln)} ({p_max(pb)})" if len(sig_b) == len(ag) else
+                          f"; {words(len(sig_b))} are significantly more accurate than {tex(mln)}")
+                s += "."
+            if RATIO in F.det:
+                worse = [a for a in ag if st.get(a, {}).get('ratio', {}).get('sig')
+                         and st[a]['ratio']['b'] < st[a]['ratio']['c']]
+                better = [a for a in ag if st.get(a, {}).get('ratio', {}).get('sig')
+                          and st[a]['ratio']['b'] > st[a]['ratio']['c']]
+                same = [a for a in ag if a not in worse + better and st.get(a, {}).get('ratio')]
+                if worse:
+                    s += (" " + join(f"{sh[a]} ({st[a]['ratio']['b']}/{st[a]['ratio']['c']}, "
+                                     f"{p_txt(st[a]['ratio']['p'])})" for a in worse)
+                          + f" {'is' if len(worse) == 1 else 'are'} significantly less accurate "
+                            f"than the ratio rule.")
+                if better:
+                    s += (" " + join(sh[a] for a in better)
+                          + f" {'is' if len(better) == 1 else 'are'} significantly more accurate "
+                            f"than the ratio rule.")
+                if same:
+                    ps = [st[a]['ratio']['p'] for a in same]
+                    s += (f" {join(sh[a] for a in same)} "
+                          f"{'does' if len(same) == 1 else 'do'} not differ significantly from "
+                          f"it ($p \\ge {min(ps):.3f}$).")
+            if sig_pairs:
+                bits = []
+                for r in sig_pairs:
+                    a, b = [x.strip() for x in r['Pair'].split(' vs ')]
+                    fa = next((x for x in ag if sh[x] == a), None)
+                    fb_ = next((x for x in ag if sh[x] == b), None)
+                    if fa and fb_:
+                        hi, lo = (a, b) if acc[fa] >= acc[fb_] else (b, a)
+                        bits.append(f"{hi} is significantly more accurate than {lo} "
+                                    f"({p_txt(num(r['McNemar p']))})")
+                s += " Between the agents, " + "; ".join(bits) + "."
+            else:
+                widths = [st[a]['acc'][2] - st[a]['acc'][1] for a in ag if st.get(a, {}).get('acc')]
+                if widths:
+                    s += (f" No two agents differ significantly; with accuracy intervals about "
+                          f"{f(sum(widths) / len(widths))} wide at $n = {F.n}$, they cannot be "
+                          f"ranked against each other on this sample.")
             add(s)
-            agr = F.T.dicts('table_llm_agreement')
             fk = fleiss(F)
             if agr and 'fig:agreement' in self.art:
                 ks = [num(r[KAPPA]) for r in agr]
                 dis = [int(num(r['b']) + num(r['c'])) for r in agr]
-                add(f"The agents also agree with each other ({self.ref('fig:agreement')}a). "
-                    f"Pairwise Cohen's $\\kappa$ is {rng(min(ks), max(ks), 3)}"
-                    + (f", Fleiss' $\\kappa$ across the {words(len(ag))} agents is {fk:.3f}"
-                       if fk else '')
-                    + f", and no pair differs significantly. Any two agents disagree on at most "
-                      f"{max(dis)} of the {F.n} sessions. The verdict is therefore determined by "
-                      f"the shared evidence far more than by the choice of language model.")
+                s = (f"{self.ref('fig:agreement')}a shows the agreement between the agents. "
+                     f"Pairwise Cohen's $\\kappa$ is {rng(min(ks), max(ks), 3)}"
+                     + (f" and Fleiss' $\\kappa$ across the {words(len(ag))} agents is {fk:.3f}"
+                        if fk is not None else '')
+                     + f"; any two agents disagree on at most {max(dis)} of the {F.n} sessions.")
+                if fk is not None and fk >= 0.8 and not sig_pairs:
+                    s += (" The verdict is therefore determined by the shared evidence far more "
+                          "than by the choice of language model.")
+                elif fk is not None and fk >= 0.8:
+                    s += (" The agents agree on most sessions, but the significant difference "
+                          "above shows that the choice of language model still matters.")
+                add(s)
 
-        # ── calibration ──
+        # ── calibration ─────────────────────────────────────────────────────
         cal = {r['Model']: r for r in F.T.dicts('table_calibration')}
         if cal and 'fig:agreement' in self.art:
             add(r"\subsection{Calibration and selective prediction}\label{sec:res-calibration}")
             ags = [a for a in ag if a in cal]
             ece = {a: num(cal[a]['ECE']) for a in ags}
-            best = min(ags, key=lambda a: ece[a])
-            worst = max(ags, key=lambda a: ece[a])
+            allsys = {m: num(cal[m]['ECE']) for m in cal}
+            low = min(allsys, key=allsys.get)
             mlcal = [m for m in ML_NAMES if m in cal]
             aurc_ml = min(num(cal[m]['AURC']) for m in mlcal) if mlcal else None
             ml_aurc_best = min(mlcal, key=lambda m: num(cal[m]['AURC'])) if mlcal else None
@@ -1260,26 +1366,30 @@ class Section:
             a50 = [num(cal[a]['Acc@50% cov']) for a in ags]
             s = (f"{self.ref('fig:agreement')}b relates calibration (expected calibration "
                  f"error, ECE) to the quality of the confidence ranking (area under the "
-                 f"risk-coverage curve, AURC). {sh[best]} is the best-calibrated system (ECE "
-                 f"{ece[best]:.3f})")
-            if worst != best:
-                s += f", and {sh[worst]} the least calibrated agent ({ece[worst]:.3f})"
-            s += "."
+                 f"risk-coverage curve, AURC). The agents' ECE is "
+                 f"{rng(min(ece.values()), max(ece.values()), 3)}; the lowest ECE of all systems "
+                 f"is {f(allsys[low], 3)} ({tex(low.replace(' Agent', ''))}).")
+            under = [a for a in ags if ece[a] > (1 - num(cal[a]['Acc@100%'])) + 0.01]
+            if under:
+                s += (f" For {join(sh[a] for a in under)} the ECE is larger than the error rate "
+                      f"itself, which is only possible if the stated confidence is below the "
+                      f"accuracy: {'this agent is' if len(under) == 1 else 'these agents are'} "
+                      f"under-confident rather than over-confident.")
             if aurc_ml is not None:
                 s += (f" Every agent has a lower AURC ({rng(min(au), max(au), 3)}) than any "
                       f"classifier (lowest {f(aurc_ml, 3)}, {ml_aurc_best}), so the agents' "
-                      f"stated confidence separates their correct verdicts from their wrong ones "
-                      f"better than the classifiers' probabilities do." if max(au) < aurc_ml else
-                      f" The agents' AURC is {rng(min(au), max(au), 3)} against {f(aurc_ml, 3)} "
-                      f"for the best classifier ({ml_aurc_best}).")
+                      f"confidence ranks their correct verdicts above their wrong ones better "
+                      f"than the classifiers' probabilities do." if max(au) < aurc_ml else
+                      f" The agents' AURC is {rng(min(au), max(au), 3)} against "
+                      f"{f(aurc_ml, 3)} for the best classifier ({ml_aurc_best}).")
             s += (f" On the most confident half of the sessions the agents reach an accuracy "
                   f"of {rng(min(a50), max(a50))} ({self.ref('fig:agreement')}c), which makes "
                   f"low-confidence verdicts the natural ones to send to an analyst.")
             if 'fig:confidence' in self.art:
-                s += f" {self.ref('fig:confidence')} shows the same effect per agent."
+                s += f" {self.ref('fig:confidence')} shows the confidence of correct and wrong verdicts per agent."
             add(s)
 
-        # ── sensitivity ──
+        # ── sensitivity ─────────────────────────────────────────────────────
         if 'fig:sensitivity' in self.art:
             add(r"\subsection{Detection sensitivity}\label{sec:res-sensitivity}")
             s = ("Following IDS-Agent, the agents were evaluated at three detection "
@@ -1301,7 +1411,7 @@ class Section:
                         flat.append(a)
                         continue
                     s += (f" For {a}, moving from the conservative to the aggressive level "
-                          f"raises the detection rate from {f(d['Conservative']['Attack'][1])} "
+                          f"changes the detection rate from {f(d['Conservative']['Attack'][1])} "
                           f"to {f(d['Aggressive']['Attack'][1])} and the false-alarm rate from "
                           f"{f(1 - d['Conservative']['Normal'][1])} to "
                           f"{f(1 - d['Aggressive']['Normal'][1])}.")
@@ -1316,48 +1426,58 @@ class Section:
                 s += (f" {self.ref('fig:sensitivity')}b and {self.ref('tab:sensitivity')} "
                       f"repeat the experiment with the sensitivity stated in the prompt, "
                       f"re-running {a}.")
-                if 'Aggressive' in d and 'Balanced' in d:
-                    s += (f" The aggressive instruction yields a detection rate of "
-                          f"{f(d['Aggressive']['Attack'][1])} at a false-alarm rate of "
-                          f"{f(1 - d['Aggressive']['Normal'][1])}, and the balanced instruction "
-                          f"gives the highest macro-F1 ({f(d['Balanced']['Macro Avg'][2])})")
+                lv = [l for l in ('Aggressive', 'Balanced', 'Conservative') if l in d]
+                if lv:
+                    top = max(lv, key=lambda l: d[l]['Macro Avg'][2])
+                    s += (" " + "; ".join(f"the {l.lower()} instruction gives a detection rate of "
+                                          f"{f(d[l]['Attack'][1])} at a false-alarm rate of "
+                                          f"{f(1 - d[l]['Normal'][1])}" for l in lv).capitalize()
+                          + f". The {top.lower()} instruction gives the highest macro-F1 "
+                            f"({f(d[top]['Macro Avg'][2])})")
                     t8a = next((t for t in ph if agent_of_caption(t['caption']) == a), None)
-                    if t8a:
-                        s += (f", close to the {f(sens_rows(t8a)['Balanced']['Macro Avg'][2])} "
-                              f"of the deployed configuration")
+                    if t8a and 'Balanced' in sens_rows(t8a):
+                        s += (f"; the deployed configuration reaches "
+                              f"{f(sens_rows(t8a)['Balanced']['Macro Avg'][2])}")
                     s += "."
-                if 'Conservative' in d:
-                    s += (f" The conservative instruction lowers the detection rate to "
-                          f"{f(d['Conservative']['Attack'][1])}. The agent follows the "
-                          f"instruction, so an operator can set the operating point in words.")
+                    if 'Aggressive' in d and 'Conservative' in d and \
+                            d['Aggressive']['Attack'][1] > d['Conservative']['Attack'][1]:
+                        s += (" The detection rate moves in the instructed direction, so an "
+                              "operator can set the operating point in words.")
             add(s)
 
-        # ── lambda ──
+        # ── lambda ──────────────────────────────────────────────────────────
         t9 = (F.T.find('table9_') or [None])[0]
         if t9 and 'fig:lambda' in self.art:
             add(r"\subsection{Long-term memory weighting}\label{sec:res-memory}")
             rows = sorted(t9['rows'], key=lambda r: num(r[0]))
+            f1s = [num(r[5]) for r in rows]
             best = max(rows, key=lambda r: num(r[5]))
             worst = min(rows, key=lambda r: num(r[5]))
             dep = next((r for r in rows if str(r[0]).endswith('*')), None)
             a = agent_of_caption(t9['caption'])
             live = all(str(r[-1]).split('/')[0] == str(r[-1]).split('/')[-1] for r in rows)
+            l1 = lambda r: str(r[0]).rstrip('*')
             s = (f"Long-term memory scores each past case as $\\lambda_1\\cdot$recency "
                  f"$+\\ \\lambda_2\\cdot$similarity. {self.ref('fig:lambda')} shows {a} for "
-                 f"{words(len(rows))} weightings. ")
-            s += (f"The setting $\\lambda_1 = {str(best[0]).rstrip('*')}$, "
-                  f"$\\lambda_2 = {best[1]}$ gives the highest F1 ({best[5]}\\%)"
-                  + (", and it is the deployed one" if best is dep else '')
-                  + f". Weighting recency most ($\\lambda_1 = {str(worst[0]).rstrip('*')}$) "
-                    f"gives the lowest ({worst[5]}\\%), "
-                    f"{num(best[5]) - num(worst[5]):.1f} points lower. Similar past cases help "
-                    f"the agent more than recent ones.")
+                 f"{words(len(rows))} weightings. The setting $\\lambda_1 = {l1(best)}$, "
+                 f"$\\lambda_2 = {best[1]}$ gives the highest F1 ({best[5]}\\%)"
+                 + (", and it is the deployed one." if best is dep else "."))
+            if dep is not None and best is not dep:
+                s += (f" The deployed setting ($\\lambda_1 = {l1(dep)}$) gives {dep[5]}\\%, "
+                      f"{num(best[5]) - num(dep[5]):.1f} points lower. Because the best setting "
+                      f"was found on the test sessions, it is reported here as a sensitivity "
+                      f"result and not used to re-tune the deployed configuration.")
+            if all(x >= y for x, y in zip(f1s, f1s[1:])):
+                s += (" F1 falls steadily as the recency weight grows, so similarity is the more "
+                      "useful retrieval signal.")
+            elif worst is rows[-1]:
+                s += (f" Weighting recency most ($\\lambda_1 = {l1(worst)}$) gives the lowest F1 "
+                      f"({worst[5]}\\%), so similarity is the more useful retrieval signal.")
             if live:
                 s += " Every setting retrieved memory cases in every session."
             add(s)
 
-        # ── provenance ──
-        prov = F.T.dicts('table_provenance_and_retrieval')
+        # ── provenance ──────────────────────────────────────────────────────
         if prov and 'fig:provenance' in self.art:
             add(r"\subsection{Decision provenance and use of explanations}\label{sec:res-provenance}")
             full = [r['Agent'] for r in prov if num(r['Stated']) == num(r['n'])]
@@ -1367,10 +1487,17 @@ class Section:
             for r in prov:
                 if r['Agent'] in full:
                     continue
-                s += (f" {r['Agent']} stated one in {r['Stated']} sessions; {r['Repaired']} "
-                      f"more were recovered by the follow-up question and {r['ML fallback']} "
-                      f"fell back to the ML majority (format compliance "
-                      f"{r['Format compliance']}).")
+                rp, fb_ = int(num(r['Repaired']) or 0), int(num(r['ML fallback']) or 0)
+                bits = []
+                if rp:
+                    bits.append(f"{rp} {'was' if rp == 1 else 'were'} recovered by the "
+                                f"follow-up question")
+                if fb_:
+                    bits.append(f"{fb_} {'was' if fb_ == 1 else 'were'} decided by the ML "
+                                f"majority because the model gave no verdict")
+                s += (f" {r['Agent']} stated one in {r['Stated']} sessions"
+                      + (f"; of the rest, {' and '.join(bits)}" if bits else '')
+                      + f" (format compliance {r['Format compliance']}).")
             errs = sum(int(num(r['LLM error']) or 0) for r in prov)
             s += (" No session went unanswered." if errs == 0 else
                   f" {errs} sessions received no answer and are reported as LLM errors.")
@@ -1389,7 +1516,8 @@ class Section:
                         cites.append((m.group(1), float(m.group(2))))
                 if cites:
                     s += (" The agents cite the dominant SHAP feature in their reasoning in "
-                          + join(f"{100 * v:.0f}\\% ({a})" for a, v in cites)
+                          + join(f"{(f'{100 * v:.1f}').rstrip('0').rstrip('.')}\\% ({a})"
+                                 for a, v in cites)
                           + " of the sessions.")
             ltm = [num(r.get('LTM cases/session')) for r in prov if r.get('LTM') == 'on']
             if ltm:
@@ -1401,7 +1529,7 @@ class Section:
                       "framework's fixed domain text.")
             add(s)
 
-        # ── temperature ──
+        # ── temperature ─────────────────────────────────────────────────────
         tt = F.T.find('table_temperature_')
         if tt and 'fig:temperature' in self.art:
             add(r"\subsection{Sensitivity to the decoding temperature}\label{sec:res-temperature}")
@@ -1409,18 +1537,33 @@ class Section:
             by = {}
             for r in rows:
                 by.setdefault(r['Agent'], []).append(num(r['Accuracy']))
-            spread = max(max(v) - min(v) for v in by.values())
             nn = int(num(rows[0]['n']))
-            p0 = 0.8
-            half = 1.96 * math.sqrt(p0 * (1 - p0) / nn)
-            add(f"{self.ref('fig:temperature')} repeats the classification at "
-                f"{words(len(set(r['Temperature'] for r in rows)))} temperatures on {nn} "
-                f"sessions per "
-                f"setting. Accuracy changes by at most {spread:.2f} across temperatures, less "
-                f"than the half-width of a 95\\% interval at this size (about {half:.2f}), so "
-                f"no temperature effect can be claimed. All other results use temperature 0.")
+            beyond, const_a, spreads = [], [], []
+            for a, v in by.items():
+                spread = max(v) - min(v)
+                spreads.append(spread)
+                pbar = sum(v) / len(v)
+                thr = 1.96 * math.sqrt(max(2 * pbar * (1 - pbar) / nn, 0))
+                if spread == 0:
+                    const_a.append(a)
+                elif spread > thr:
+                    beyond.append(a)
+            s = (f"{self.ref('fig:temperature')} repeats the classification at "
+                 f"{words(len(set(r['Temperature'] for r in rows)))} temperatures on {nn} "
+                 f"sessions per setting. Accuracy changes by at most {max(spreads):.2f} across "
+                 f"temperatures"
+                 + (f" ({join(const_a)} does not change at all)" if len(const_a) == 1 else
+                    f" ({join(const_a)} do not change at all)" if const_a else "") + ".")
+            if beyond:
+                s += (f" For {join(beyond)} the change exceeds what {nn} sessions can resolve, "
+                      f"which deserves a larger test.")
+            else:
+                s += (f" These changes are within what two samples of {nn} sessions differ by "
+                      f"chance at the 95\\% level, so no temperature effect can be claimed.")
+            s += " All other results use temperature 0."
+            add(s)
 
-        # ── cost ──
+        # ── cost ────────────────────────────────────────────────────────────
         t10 = F.T.get('table10_execution_time')
         if t10 and 'tab:time' in self.art:
             add(r"\subsection{Computational cost}\label{sec:res-cost}")
@@ -1428,29 +1571,51 @@ class Section:
             avg = [num(x) for x in t10['rows'][0][1:]]
             pairs = [(h.replace(' Agent', ''), v) for h, v in zip(heads[1:], avg[1:])]
             fastest = min(pairs, key=lambda p: p[1])
-            add(f"{self.ref('tab:time')} reports the execution time per session. The ML "
-                f"stage with SHAP and LIME takes {avg[0]:.2f}~s, and the agents take "
-                + join(f"{v:.0f}~s ({a})" for a, v in pairs)
-                + f". The language model accounts for almost all of the time. Since the agents "
-                  f"reach similar accuracy and agree on nearly every session, {fastest[0]} is "
-                  f"the practical choice for deployment. These times were measured on the "
-                  f"study's hardware and are meaningful relative to each other.")
+            fa = next((x for x in ag if sh[x] == fastest[0]), None)
+            s = (f"{self.ref('tab:time')} reports the execution time per session. The ML "
+                 f"stage with SHAP and LIME takes {avg[0]:.2f}~s, and the agents take "
+                 + join(f"{v:.0f}~s ({a})" for a, v in pairs)
+                 + ". The language model accounts for almost all of the time.")
+            if fa and acc.get(fa) == acc[best_a]:
+                s += f" The fastest agent, {fastest[0]}, is also the most accurate."
+            elif fa:
+                slow = next((v for a, v in pairs if a == sh[best_a]), None)
+                if slow:
+                    s += (f" The most accurate agent, {sh[best_a]} ({f(acc[best_a], 3)}), takes "
+                          f"{slow / fastest[1]:.1f} times as long as the fastest, {fastest[0]} "
+                          f"({f(acc[fa], 3)}): the choice between them is a trade-off between "
+                          f"accuracy and time.")
+            s += (" These times were measured on the study's hardware and are meaningful "
+                  "relative to each other.")
+            add(s)
 
-        # ── discussion ──
+        # ── discussion ──────────────────────────────────────────────────────
         add(r"\subsection{Discussion}\label{sec:res-discussion}")
-        s = (f"The agents improve on the classifiers where the classifiers are weakest. "
-             f"The seven classifiers do not receive the delivery ratio, and their majority vote "
-             f"misses most attacks")
+        s = "The agents improve on the classifiers where the classifiers are weakest."
         if maj:
-            s += f" ({F.det['Majority Vote']['FN']} of {F.attacks})"
-        s += (". The agents read the raw energy values, reason about the ratio and the "
-              "classifiers' explanations together, and recover those attacks while explaining "
-              "each verdict in terms of the evidence.")
-        if fleiss(F):
-            s += (" Because the three agents reach the same verdicts, the result does not depend "
-                  "on one particular model, and the cheapest model can be used.")
+            s += (f" The seven classifiers do not receive the delivery ratio, and their majority "
+                  f"vote detects only {pct(self.v('Majority Vote', 'Recall/DR'))} of the attacks "
+                  f"({F.det['Majority Vote']['FN']} of {F.attacks} missed).")
+        s += (" The agents read the raw energy values, reason about the ratio and the classifiers' "
+              "explanations together, recover most of those attacks and explain each verdict in "
+              "terms of the evidence.")
+        fk = fleiss(F)
+        if fk is not None and fk >= 0.8 and not sig_pairs:
+            s += (" Because the agents reach the same verdicts, the result does not depend on one "
+                  "particular model, and the fastest model can be used.")
+        elif sig_pairs:
+            s += (f" The agents are not interchangeable: {sh[best_a]} is the most accurate, and "
+                  f"the choice of model matters.")
         add(s)
-        if F.split:
+        if rule_perfect and not F.hard:
+            add("On this sample the delivery ratio alone separates the classes, and the one-line "
+                "ratio rule is perfect. The agents' contribution is therefore not a higher "
+                "accuracy than that rule; it is reaching the rule's decisions from raw "
+                "measurements while the classifiers, which lack the ratio, do not, and giving "
+                "an explanation for every verdict. Whether the agents reason beyond a threshold "
+                "can only be tested on sessions where the ratio and the label disagree, which "
+                "the stratified sampling design adds.")
+        if F.hard:
             add("The main limitation is visible in the hard counterexamples. When the "
                 "delivery ratio and the label disagree, the agents follow the physical evidence "
                 "and raise an alarm, as a ratio threshold would. Whether these sessions are "
@@ -1458,16 +1623,19 @@ class Section:
                 "the results. The majority vote is right on most of them, which suggests that "
                 "combining the agent with the classifiers' votes in this specific situation is "
                 "worth studying.")
-        thr = [f"The results come from one scenario and one sampling seed with $n = {F.n}$, "
-               f"so the confidence intervals are wide"]
+        thr = [f"the results come from one scenario and one sampling seed with $n = {F.n}$"]
+        if rule_perfect and not F.hard:
+            thr.append("the sample is separable by the delivery ratio, so it does not test "
+                       "reasoning beyond that threshold")
         if prov and all((num(r.get('RAG passages/session')) or 0) == 0 for r in prov
                         if r.get('RAG') == 'on'):
             thr.append("the knowledge component used fixed text rather than retrieval")
         if t9:
             thr.append("the memory and prompted-sensitivity experiments were run on one agent")
         thr.append("execution times depend on the hardware")
-        add("\\paragraph{Threats to validity.} " + "; ".join(thr) + ". Repeating the evaluation over several "
-            "seeds and with a populated knowledge base would address the first two.")
+        add("\\paragraph{Threats to validity.} " + "; ".join(thr).capitalize() + ". Repeating "
+            "the evaluation over several seeds, with the stratified design and with a populated "
+            "knowledge base, would address the first three.")
         return P
 
     # ══════════════════════════════════════════════════════════════════════
@@ -1653,7 +1821,7 @@ def main(argv=None):
     ap.add_argument('--run', default=None, help='run tag, e.g. A_seed42')
     ap.add_argument('--no-pdf', action='store_true', help='do not compile the preview')
     a = ap.parse_args(argv)
-    print(f"  {os.path.basename(__file__)} (V34 build 2026-12-15d)")
+    print(f"  {os.path.basename(__file__)} (V34 build 2026-12-15e)")
     paper_dir = a.paper_dir
     if a.files:
         _require_siblings(['paper_metrics_v34.py', 'llm_eval_metrics_v34.py'])
