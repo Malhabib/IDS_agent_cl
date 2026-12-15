@@ -1,0 +1,21 @@
+EV-IDS-Agent V34 - how to run
+
+Unzip every file into ONE folder (the folder you run the commands from).
+Delete older *_v32.py / *_v33.py copies from that folder.
+
+One-time setup:
+  python -m pip install numpy pandas scikit-learn matplotlib shap lime ollama requests sentence-transformers chromadb python-pptx
+
+Checks:
+  python selftest_v34.py          (must show V34 OFFLINE SELF-TEST, fingerprint dd5c096b, failed : 0)
+  python integration_test_v34.py  (failed : 0)
+  python healthcheck_v34.py --n 100
+
+Full run (ends with the paper tables, the slide deck and the Results section):
+  python simple_run_v6_triple_llm_v34.py
+
+From an existing results file (also V31-V33 files):
+  python make_results_section_v34.py <main results .json>   -> LaTeX Results section + figures
+  python make_presentation_v34.py <main results .json>      -> PowerPoint deck
+  Both also use the experiment and temperature files the same run saved next to it.
+  Output: a new folder  paper\<timestamp>\  next to the results file.

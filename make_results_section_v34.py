@@ -1603,6 +1603,19 @@ def build(paper_dir, out=None, run_tag=None, verbose=True, pdf=True):
     return path
 
 
+def _require_siblings(names):
+    """Stop with one clear line if a file this tool needs is not next to it."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    missing = [n for n in names if not os.path.exists(os.path.join(here, n))]
+    if missing:
+        print(f"\n  Missing in {here}:")
+        for n in missing:
+            print(f"    {n}")
+        print("  Put ALL the V34 files in this one folder (unzip V34_complete.zip here),"
+              "\n  then run the command again.")
+        sys.exit(2)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Write the paper's Results section (LaTeX).")
     ap.add_argument('files', nargs='*', help='results JSON files (optional)')
@@ -1615,6 +1628,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     paper_dir = a.paper_dir
     if a.files:
+        _require_siblings(['paper_metrics_v34.py', 'llm_eval_metrics_v34.py'])
         from paper_metrics_v34 import (generate_paper_outputs, expand_paths,
                                        related_result_files)
         files = expand_paths(a.files)
