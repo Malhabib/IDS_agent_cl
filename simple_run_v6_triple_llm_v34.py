@@ -1905,6 +1905,7 @@ RUN MODE
             _compare_with_previous(results_file, results_dir, out)
         if out:
             _write_presentation(out)
+            _write_results_section(out)
     print(f"\nTRIPLE LLM V34 SCENARIO {choice} COMPLETE!\n")
 
 
@@ -2003,6 +2004,17 @@ def _write_presentation(paper_dir):
     except Exception as e:
         print(f"  [presentation skipped] {e}. Build it later with:")
         print(f"      python make_presentation_v34.py --paper-dir \"{paper_dir}\"")
+
+
+def _write_results_section(paper_dir):
+    """The paper's Results section (LaTeX + figures). Never allowed to fail the run."""
+    print(f"\n{'='*120}\nRESULTS SECTION (LaTeX)\n{'='*120}")
+    try:
+        from make_results_section_v34 import build
+        build(paper_dir)
+    except Exception as e:
+        print(f"  [results section skipped] {e}. Build it later with:")
+        print(f"      python make_results_section_v34.py --paper-dir \"{paper_dir}\"")
 
 
 def _previous_run(results_file, results_dir):

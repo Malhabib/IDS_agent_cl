@@ -1,0 +1,18 @@
+\begin{table*}[tp]
+\centering
+\caption{Detection sensitivity stated in the prompt (Llama3 agent, layout of IDS-Agent Table 8). The Stage 2 question ends with the IDS-Agent instruction \emph{Summarize the classification with \{sensitivity\} sensitivity}, followed by the level's definition. P: precision, R: recall.}
+\label{tab:sensitivity}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccccccccc}
+\toprule
+ & \multicolumn{3}{c}{Aggressive} & \multicolumn{3}{c}{Balanced} & \multicolumn{3}{c}{Conservative} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+Class & P & R & F1 & P & R & F1 & P & R & F1 \\
+\midrule
+Normal & 1.00 & 0.27 & 0.42 & 0.93 & 0.83 & 0.88 & 0.87 & 0.81 & 0.84 \\
+Attack & 0.43 & 1.00 & 0.61 & 0.74 & 0.89 & 0.81 & 0.70 & 0.78 & 0.74 \\
+Macro avg. & 0.72 & 0.63 & 0.51 & 0.84 & 0.86 & 0.84 & 0.78 & 0.80 & 0.79 \\
+\bottomrule
+\end{tabular}
+\end{table*}

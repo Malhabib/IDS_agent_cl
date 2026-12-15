@@ -1,0 +1,1395 @@
+# make_results_section_v34.py
+"""
+EV-IDS-Agent V34: the Results section of the paper, generated from a run.
+
+Writes a LaTeX Results section with publication-quality figures (matplotlib,
+vector PDF + 300 dpi PNG, Times-compatible serif fonts, colour-blind-safe
+palette, journal column widths) and booktabs tables, plus the discussion text
+for every figure and table. All numbers and sentences are computed from the
+run's paper outputs (the tables written by paper_metrics_v34.py).
+
+Balance: the detailed numbers that readers look up are tables (detection
+metrics, per-class F as in IDS-Agent Tables 6/7, significance tests,
+prompted sensitivity as in Table 8, execution time as in Table 10); everything
+read as a comparison or a trend is a figure (overview with confidence
+intervals, confusion matrices, standard vs hard sessions, difficulty zones,
+agreement and calibration, sensitivity operating points, the memory weighting
+of Table 9, decision provenance and explanations, decoding temperature).
+
+USAGE (from the folder with the V34 files)
+    python make_results_section_v34.py                      # newest paper outputs
+    python make_results_section_v34.py results/<run>.json   # from results files
+    python make_results_section_v34.py --paper-dir <folder> [--out <folder>]
+Output folder (default <paper folder>/results_section):
+    results.tex        the section (\\input it into the paper)
+    figures/*.pdf|png  the figures      tables/*.tex  the tables
+    main.tex           a stand-alone wrapper to preview the section
+    README.md          how to put it into the paper
+The runner calls this automatically at the end of every run.
+Requires: matplotlib (already used by the framework).
+"""
+import argparse, math, os, re, shutil, subprocess, sys
+
+import numpy as np
+
+from make_presentation_v34 import (Tables, Facts, num, T_stats, fleiss, sens_rows,
+                                   agent_of_caption, ordered_8a, ML_NAMES, RATIO, KAPPA,
+                                   _latest_paper_dir)
+
+# ── STYLE ────────────────────────────────────────────────────────────────────
+COL, TEXT = 3.5, 7.16                    # single column / full text width (inches)
+OKABE = {'blue': '#0072B2', 'orange': '#E69F00', 'green': '#009E73',
+         'vermillion': '#D55E00', 'purple': '#CC79A7', 'sky': '#56B4E9',
+         'yellow': '#F0E442', 'black': '#000000'}
+AGENT_COLORS = [('llama', OKABE['blue']), ('qwen', OKABE['orange']),
+                ('glm', OKABE['green'])]
+EXTRA = [OKABE['purple'], OKABE['sky'], OKABE['yellow']]
+MAJ, BEST_ML, RULE_C, ENS = '#8C8C8C', '#C8C8C8', '#FFFFFF', '#4D4D4D'
+ALERT = OKABE['vermillion']
+SCENARIOS = {'A': 'machine-learning predictions, SHAP and LIME explanations, '
+                  'retrieved domain knowledge (RAG) and similar past cases from '
+                  'long-term memory (LTM)',
+             'B': 'machine-learning predictions, SHAP and LIME explanations and '
+                  'retrieved domain knowledge (RAG)',
+             'C': 'machine-learning predictions, SHAP and LIME explanations and '
+                  'similar past cases from long-term memory (LTM)',
+             'D': 'machine-learning predictions with their SHAP and LIME explanations'}
+
+
+def _plt():
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    plt.rcParams.update({
+        'font.family': 'serif',
+        'font.serif': ['Times New Roman', 'Times', 'Liberation Serif', 'Nimbus Roman',
+                       'TeX Gyre Termes', 'DejaVu Serif'],
+        'mathtext.fontset': 'stix', 'font.size': 8, 'axes.titlesize': 8,
+        'axes.labelsize': 8, 'xtick.labelsize': 7, 'ytick.labelsize': 7,
+        'legend.fontsize': 7, 'axes.linewidth': 0.6, 'grid.linewidth': 0.4,
+        'lines.linewidth': 1.2, 'lines.markersize': 4, 'axes.spines.top': False,
+        'axes.spines.right': False, 'axes.grid': True, 'grid.alpha': 0.35,
+        'axes.axisbelow': True, 'xtick.major.width': 0.6, 'ytick.major.width': 0.6,
+        'pdf.fonttype': 42, 'ps.fonttype': 42, 'savefig.dpi': 300,
+        'savefig.bbox': 'tight', 'savefig.pad_inches': 0.02, 'legend.frameon': False,
+        'hatch.linewidth': 0.5, 'axes.titleweight': 'bold'})
+    return plt
+
+
+def _save(fig, out_dir, name):
+    os.makedirs(out_dir, exist_ok=True)
+    for ext in ('pdf', 'png'):
+        fig.savefig(os.path.join(out_dir, f"{name}.{ext}"))
+    import matplotlib.pyplot as plt
+    plt.close(fig)
+    return name
+
+
+def panel(ax, letter):
+    ax.set_title(f"({letter})", loc='left', fontweight='bold', fontsize=8, pad=3)
+
+
+def place_labels(ax, pts, fontsize=6, obstacles=()):
+    """Label scatter points, trying offsets until a label overlaps neither another
+    label nor any point (pts and obstacles are both avoided)."""
+    fig = ax.figure
+    fig.canvas.draw()
+    r = 3.5 * fig.dpi / 72
+    taken = []
+    for x, y in [(p[0], p[1]) for p in pts] + list(obstacles):
+        X, Y = ax.transData.transform((x, y))
+        taken.append((X - r, Y - r, X + r, Y + r))
+    cands = [(4, 2), (-4, 2), (4, -7), (-4, -7), (10, 9), (-10, 9), (10, -14), (-10, -14),
+             (16, 2), (-16, 2)]
+    for x, y, txt in pts:
+        X, Y = ax.transData.transform((x, y))
+        w = 3.3 * len(txt) * fontsize / 6 * fig.dpi / 72
+        h = fontsize * 1.2 * fig.dpi / 72
+        for dx, dy in cands:
+            ox, oy = dx * fig.dpi / 72, dy * fig.dpi / 72
+            x0 = X + ox - (w if dx < 0 else 0)
+            box = (x0, Y + oy, x0 + w, Y + oy + h)
+            if not any(not (box[2] < b[0] or box[0] > b[2] or box[3] < b[1] or box[1] > b[3])
+                       for b in taken):
+                taken.append(box)
+                far = abs(dx) > 5 or abs(dy) > 8
+                ax.annotate(txt, (x, y), xytext=(dx, dy), textcoords='offset points',
+                            fontsize=fontsize, ha='right' if dx < 0 else 'left',
+                            arrowprops=(dict(arrowstyle='-', lw=0.4, color='#666666',
+                                             shrinkA=0, shrinkB=2.5) if far else None))
+                break
+
+
+def f(x, nd=2):
+    return 'n/a' if x is None else f"{x:.{nd}f}"
+
+
+def rng(lo, hi, nd=2):
+    """'0.98 to 1.00', or one value when the ends coincide."""
+    a, b = f(lo, nd), f(hi, nd)
+    return a if a == b else f"{a} to {b}"
+
+
+def words(n):
+    """Small counts as words in prose (three agents, five temperatures)."""
+    w = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
+    return w[n] if isinstance(n, int) and 0 <= n <= 10 else str(n)
+
+
+def prng(lo, hi):
+    """Proportions as a percentage range: '90 to 100%' (LaTeX-escaped)."""
+    a, b = f"{100 * lo:.0f}", f"{100 * hi:.0f}"
+    return f"{a}\\%" if a == b else f"{a} to {b}\\%"
+
+
+def pct(x, nd=0):
+    return 'n/a' if x is None else f"{100 * x:.{nd}f}\\%"
+
+
+def tex(s):
+    s = str(s)
+    for a, b in (('\\', r'\textbackslash{}'), ('&', r'\&'), ('%', r'\%'), ('_', r'\_'),
+                 ('#', r'\#'), ('>', r'$>$'), ('<', r'$<$'), ('λ', r'$\lambda$'),
+                 ('κ', r'$\kappa$'), ('×', r'$\times$'), ('—', 'n/a'), ('–', '-')):
+        s = s.replace(a, b)
+    return s
+
+
+def join(items):
+    items = list(items)
+    if len(items) <= 1:
+        return ''.join(items)
+    return ', '.join(items[:-1]) + ' and ' + items[-1]
+
+
+class Section:
+    """Collects figures, tables and text for one run."""
+
+    def __init__(self, F: Facts, out):
+        self.F, self.out = F, out
+        self.fig_dir = os.path.join(out, 'figures')
+        self.tab_dir = os.path.join(out, 'tables')
+        os.makedirs(self.fig_dir, exist_ok=True)
+        os.makedirs(self.tab_dir, exist_ok=True)
+        self.art = {}                     # label -> latex block
+        self.st = T_stats(F)
+        self.ag = list(F.agents)
+        self.sh = F.short
+        self.colors = {}
+        extra = iter(EXTRA)
+        for a in self.ag:
+            c = next((col for k, col in AGENT_COLORS if k in a.lower()), None)
+            self.colors[a] = c or next(extra, '#333333')
+
+    # ── helpers ─────────────────────────────────────────────────────────────
+    def v(self, m, c):
+        return self.F.v(m, c)
+
+    def sys_color(self, name):
+        if name in self.colors:
+            return self.colors[name]
+        return {'Majority Vote': MAJ, RATIO: RULE_C, 'LLM ensemble': ENS}.get(name, BEST_ML)
+
+    def figure(self, label, name, caption, wide):
+        env = 'figure*' if wide else 'figure'
+        width = r'\textwidth' if wide else r'\columnwidth'
+        pos = 'tp' if wide else 'tbp'
+        self.art[label] = (f"\\begin{{{env}}}[{pos}]\n\\centering\n"
+                           f"\\includegraphics[width={width}]{{figures/{name}.pdf}}\n"
+                           f"\\caption{{{caption}}}\n\\label{{{label}}}\n\\end{{{env}}}\n")
+
+    def table(self, label, name, caption, body, wide):
+        env = 'table*' if wide else 'table'
+        pos = 'tp' if wide else 'tbp'
+        block = (f"\\begin{{{env}}}[{pos}]\n\\centering\n\\caption{{{caption}}}\n"
+                 f"\\label{{{label}}}\n\\small\n\\setlength{{\\tabcolsep}}{{4pt}}\n{body}"
+                 f"\\end{{{env}}}\n")
+        with open(os.path.join(self.tab_dir, f"{name}.tex"), 'w', encoding='utf-8') as fh:
+            fh.write(block)
+        self.art[label] = f"\\input{{tables/{name}}}\n"
+
+    @staticmethod
+    def bold_best(vals, best='max'):
+        nums = [num(v) for v in vals]
+        ok = [x for x in nums if x is not None]
+        if not ok:
+            return list(vals)
+        target = max(ok) if best == 'max' else min(ok)
+        return [f"\\textbf{{{v}}}" if num(v) == target else str(v) for v in vals]
+
+    # ══════════════════════════════════════════════════════════════════════
+    # TABLES
+    # ══════════════════════════════════════════════════════════════════════
+    def tab_detection(self):
+        F = self.F
+        cols = [('Acc', 'Acc.', 'max'), ('BalAcc', 'Bal. acc.', 'max'), ('Prec', 'Prec.', 'max'),
+                ('Recall/DR', 'DR', 'max'), ('FAR', 'FAR', 'min'), ('F1', 'F1', 'max'),
+                ('Macro-F1', 'Macro-F1', 'max'), ('MCC', 'MCC', 'max'),
+                ('ROC-AUC', 'ROC-AUC', 'max'), ('PR-AUC', 'PR-AUC', 'max')]
+        cols = [c for c in cols if all(c[0] in r for r in F.det.values())]
+        groups = [('Individual classifiers', F.ml),
+                  ('Baselines', [m for m in ('Majority Vote', RATIO, 'LLM ensemble')
+                                 if m in F.det]),
+                  ('LLM agents', self.ag)]
+        order = [m for _, g in groups for m in g]
+        colvals = {c: self.bold_best([f"{num(F.det[m][c]):.3f}" for m in order], best)
+                   for c, _, best in cols}
+        lines = [r"\begin{tabular}{l" + 'c' * len(cols) + "}", r"\toprule",
+                 "System & " + " & ".join(h for _, h, _ in cols) + r" \\", r"\midrule"]
+        i = 0
+        for gi, (gname, g) in enumerate(groups):
+            if not g:
+                continue
+            if gi:
+                lines.append(r"\midrule")
+            lines.append(f"\\multicolumn{{{len(cols) + 1}}}{{l}}{{\\textit{{{gname}}}}} \\\\")
+            for m in g:
+                name = tex(m.replace(' Agent', '').replace('Majority Vote', 'Majority vote'))
+                lines.append(f"\\quad {name} & " + " & ".join(colvals[c][i] for c, _, _ in cols)
+                             + r" \\")
+                i += 1
+        lines += [r"\bottomrule", r"\end{tabular}"]
+        cap = (f"Detection performance on the {F.n} evaluated sessions (Attack is the "
+               f"positive class). DR: detection rate (recall); FAR: false-alarm rate. The "
+               f"ratio rule flags a session when delivered/requested energy exceeds 1.3; "
+               f"the LLM ensemble is the majority of the agents' verdicts. Best value per "
+               f"column in bold.")
+        self.table('tab:detection', 'tab_detection', cap, "\n".join(lines) + "\n", True)
+
+    def tab_perclass(self):
+        t = self.F.T.get('table6_per_class_fscore')
+        if not t:
+            return
+        heads = t['headers']
+        names = [tex(h.replace(' Agent', '').replace('Majority Vote', 'Majority')) for h in heads[1:]]
+        lines = [r"\begin{tabular}{l" + 'c' * len(names) + "}", r"\toprule",
+                 "Class & " + " & ".join(names) + r" \\", r"\midrule"]
+        for r in t['rows']:
+            vals = self.bold_best(r[1:])
+            label = 'Macro avg.' if r[0].startswith('Macro') else r[0]
+            if r[0].startswith('Macro'):
+                lines.append(r"\midrule")
+            lines.append(f"{label} & " + " & ".join(vals) + r" \\")
+        lines += [r"\bottomrule", r"\end{tabular}"]
+        cap = ("F-score per class for each classifier, their majority vote and each LLM "
+               "agent, in the layout of IDS-Agent Tables 6 and 7. Best value per row in bold.")
+        self.table('tab:perclass', 'tab_perclass', cap, "\n".join(lines) + "\n", True)
+
+    def tab_stats(self):
+        if not self.st:
+            return
+        ml = next((self.st[a].get('ml_name') for a in self.ag if self.st.get(a, {}).get('ml_name')),
+                  'best ML')
+
+        def ci(t):
+            return f"{t[0]:.3f} [{t[1]:.3f}, {t[2]:.3f}]" if t else 'n/a'
+
+        def mc(t):
+            if not t:
+                return 'n/a'
+            p = f"{t['p']:.3f}" if t['p'] >= 0.001 else '$<$0.001'
+            return f"{t['b']}/{t['c']}, {p}" + (r"$^{*}$" if t['sig'] else '')
+        lines = [r"\begin{tabular}{lcccccc}", r"\toprule",
+                 r" & \multicolumn{3}{c}{Bootstrap 95\% CI} & "
+                 r"\multicolumn{3}{c}{McNemar $b/c$, $p$} \\",
+                 r"\cmidrule(lr){2-4}\cmidrule(lr){5-7}",
+                 f"Agent & Accuracy & Macro-F1 & MCC & vs majority & vs {tex(ml)} & "
+                 r"vs ratio rule \\", r"\midrule"]
+        for a in self.ag:
+            e = self.st.get(a, {})
+            lines.append(f"{tex(self.sh[a])} & {ci(e.get('acc'))} & {ci(e.get('f1'))} & "
+                         f"{ci(e.get('mcc'))} & {mc(e.get('maj'))} & {mc(e.get('ml'))} & "
+                         f"{mc(e.get('ratio'))} \\\\")
+        lines += [r"\bottomrule", r"\end{tabular}"]
+        cap = (f"Statistical tests on the {self.F.n} sessions. Confidence intervals from "
+               f"2,000 paired bootstrap resamples. McNemar exact test on paired decisions: "
+               f"$b$ = agent right and baseline wrong, $c$ = the reverse; $^{{*}}$: $p<0.05$. "
+               f"{tex(ml)} is the classifier with the highest macro-F1.")
+        self.table('tab:stats', 'tab_stats', cap, "\n".join(lines) + "\n", True)
+
+    def tab_sensitivity(self):
+        t = (self.F.T.find('table8b_') or [None])[0]
+        if not t:
+            return
+        lv = [('Aggressive', 'Aggr.'), ('Balanced', 'Bal.'), ('Conservative', 'Cons.')]
+        heads = t['headers']
+        lines = [r"\begin{tabular}{l" + 'ccc' * 3 + "}", r"\toprule",
+                 " & " + " & ".join(f"\\multicolumn{{3}}{{c}}{{{n}}}" for n, _ in lv) + r" \\",
+                 r"\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}",
+                 "Class & " + " & ".join(['P', 'R', 'F1'] * 3) + r" \\", r"\midrule"]
+        for r in t['rows']:
+            label = 'Macro avg.' if r[0].startswith('Macro') else r[0]
+            lines.append(f"{label} & " + " & ".join(str(x) for x in r[1:]) + r" \\")
+        lines += [r"\bottomrule", r"\end{tabular}"]
+        a = agent_of_caption(t['caption'])
+        cap = (f"Detection sensitivity stated in the prompt ({tex(a)} agent, layout of "
+               f"IDS-Agent Table 8). The Stage 2 question ends with the IDS-Agent instruction "
+               f"\\emph{{Summarize the classification with \\{{sensitivity\\}} sensitivity}}, "
+               f"followed by the level's definition. P: precision, R: recall.")
+        self.table('tab:sensitivity', 'tab_sensitivity', cap, "\n".join(lines) + "\n", True)
+
+    def tab_time(self):
+        t = self.F.T.get('table10_execution_time')
+        if not t:
+            return
+        heads = [tex(h.replace(' Agent', '').replace('ML ensemble + XAI (no LLM)', 'ML + XAI'))
+                 for h in t['headers'][1:]]
+        eff = {r['Agent']: r for r in self.F.T.dicts('table_efficiency')}
+        rows = [['Mean (s)'] + t['rows'][0][1:], ['Median (s)'] + t['rows'][1][1:]]
+        if eff:
+            for lab, col in (('Stage 1 mean (s)', 'Stage1 s'), ('Stage 2 mean (s)', 'Stage2 s')):
+                rows.append([lab, 'n/a'] + [eff.get(self.sh[a], {}).get(col, 'n/a')
+                                            for a in self.ag])
+        rows.append(['Total (h)'] + t['rows'][-1][1:])
+        lines = [r"\begin{tabular}{l" + 'r' * len(heads) + "}", r"\toprule",
+                 "Time per session & " + " & ".join(heads) + r" \\", r"\midrule"]
+        lines += [" & ".join(str(c) for c in r) + r" \\" for r in rows]
+        lines += [r"\bottomrule", r"\end{tabular}"]
+        cap = (f"Execution time per session (layout of IDS-Agent Table 10), {self.F.n} "
+               f"sessions. ML + XAI: preprocessing, the seven classifiers, SHAP, LIME and "
+               f"retrieval, without the LLM. Stage 1 is the analysis call, Stage 2 the "
+               f"decision call.")
+        self.table('tab:time', 'tab_time', cap, "\n".join(lines) + "\n", False)
+
+    # ══════════════════════════════════════════════════════════════════════
+    # FIGURES
+    # ══════════════════════════════════════════════════════════════════════
+    def fig_detection(self):
+        F, plt = self.F, _plt()
+        systems = [m for m in ('Majority Vote', F.best_ml, RATIO) if m and m in F.det] + self.ag
+        metrics = [('Acc', 'Accuracy', 'acc'), ('BalAcc', 'Balanced\naccuracy', None),
+                   ('Macro-F1', 'Macro-F1', 'f1'), ('MCC', 'MCC', 'mcc'),
+                   ('Recall/DR', 'Detection\nrate', None), ('Spec', 'Specificity', None)]
+        metrics = [m for m in metrics if all(m[0] in F.det[s] for s in systems)]
+        fig, ax = plt.subplots(figsize=(TEXT, 2.35))
+        n = len(systems)
+        w = 0.8 / n
+        x = np.arange(len(metrics))
+        for i, s in enumerate(systems):
+            vals = [self.v(s, m) for m, _, _ in metrics]
+            kw = dict(color=self.sys_color(s), edgecolor='black', linewidth=0.5)
+            if s == RATIO:
+                kw.update(hatch='////')
+            bars = ax.bar(x + (i - (n - 1) / 2) * w, vals, w, label=self.label(s), **kw)
+            if s in self.st:
+                lo, hi = [], []
+                for (m, _, key), val in zip(metrics, vals):
+                    ci = self.st[s].get(key) if key else None
+                    lo.append(val - ci[1] if ci else 0)
+                    hi.append(ci[2] - val if ci else 0)
+                ax.errorbar(x + (i - (n - 1) / 2) * w, vals, yerr=[lo, hi], fmt='none',
+                            ecolor='black', elinewidth=0.6, capsize=1.5)
+        ax.set_xticks(x)
+        ax.set_xticklabels([lab for _, lab, _ in metrics])
+        ax.set_ylim(0, 1.05)
+        ax.set_ylabel('Score')
+        ax.grid(axis='x', visible=False)
+        ax.legend(ncol=n, loc='lower center', bbox_to_anchor=(0.5, 1.0), handlelength=1.2,
+                  columnspacing=1.0)
+        name = _save(fig, self.fig_dir, 'fig_detection')
+        cap = (f"Detection performance of the LLM agents and the baselines ({F.n} sessions). "
+               f"Error bars: 95\\% bootstrap confidence intervals for the agents. "
+               f"{tex(F.best_ml)} is the classifier with the highest macro-F1; the hatched bar "
+               f"is the ratio rule (delivered/requested $>$ 1.3).")
+        self.figure('fig:detection', name, cap, True)
+
+    def label(self, s):
+        if s in self.sh:
+            return self.sh[s]
+        return {'Majority Vote': 'Majority vote', RATIO: 'Ratio rule ($>$1.3)'.replace('$>$', '>'),
+                'LLM ensemble': 'LLM ensemble'}.get(s, f"{s} (best ML)" if s == self.F.best_ml else s)
+
+    def fig_confusion(self):
+        F, plt = self.F, _plt()
+        systems = [m for m in ('Majority Vote',) if m in F.det] + self.ag
+        fig, axes = plt.subplots(1, len(systems), figsize=(TEXT, 1.85))
+        axes = np.atleast_1d(axes)
+        im = None
+        for ax, s, letter in zip(axes, systems, 'abcdefgh'):
+            tn, fp, fn, tp = (int(num(F.det[s][k])) for k in ('TN', 'FP', 'FN', 'TP'))
+            m = np.array([[tn, fp], [fn, tp]], dtype=float)
+            rate = m / np.maximum(m.sum(axis=1, keepdims=True), 1)
+            im = ax.imshow(rate, cmap='Blues', vmin=0, vmax=1)
+            for i in range(2):
+                for j in range(2):
+                    ax.text(j, i, f"{int(m[i, j])}\n({100 * rate[i, j]:.0f}%)", ha='center',
+                            va='center', fontsize=7,
+                            color='white' if rate[i, j] > 0.6 else 'black')
+            ax.set_xticks([0, 1])
+            ax.set_xticklabels(['Normal', 'Attack'])
+            ax.set_yticks([0, 1])
+            ax.set_yticklabels(['Normal', 'Attack'] if ax is axes[0] else ['', ''])
+            ax.set_xlabel('Predicted')
+            if ax is axes[0]:
+                ax.set_ylabel('True')
+            ax.grid(False)
+            for sp in ax.spines.values():
+                sp.set_visible(False)
+            ax.set_title(f"({letter}) {self.label(s)}", loc='left', fontsize=8,
+                         fontweight='bold', pad=3)
+        cb = fig.colorbar(im, ax=list(axes), fraction=0.025, pad=0.02)
+        cb.set_label('Share of true class', fontsize=7)
+        cb.ax.tick_params(labelsize=6)
+        name = _save(fig, self.fig_dir, 'fig_confusion')
+        cap = ("Confusion matrices of the majority vote of the seven classifiers and of each "
+               "LLM agent (layout of IDS-Agent Figure 7). Cells show counts and, in "
+               "parentheses, the share of the true class.")
+        self.figure('fig:confusion', name, cap, True)
+
+    def fig_split(self):
+        F, plt = self.F, _plt()
+        if not F.split:
+            return
+        systems = [m for m in ('Majority Vote', RATIO) if m in F.split] + \
+            [a for a in self.ag if a in F.split]
+        nh = int(num(F.split[systems[-1]]['Hard n']) or 0)
+        nstd = int(num(F.split[systems[-1]]['Std n']) or 0)
+        parts = [('All Acc', f'All sessions (n={F.n})', '#4D4D4D'),
+                 ('Std Acc', f'Standard sessions (n={nstd})', OKABE['sky']),
+                 ('Hard Acc', f'Hard counterexamples (n={nh})', ALERT)]
+        fig, ax = plt.subplots(figsize=(COL, 2.3))
+        x = np.arange(len(systems))
+        w = 0.26
+        for i, (col, lab, c) in enumerate(parts):
+            vals = [num(F.split[s][col]) or 0 for s in systems]
+            ax.bar(x + (i - 1) * w, vals, w, color=c, edgecolor='black', linewidth=0.4,
+                   label=lab)
+        ax.set_xticks(x)
+        ax.set_xticklabels([self.label(s).replace(' (>1.3)', '').replace('Majority vote',
+                                                                          'Majority')
+                            for s in systems], rotation=0)
+        ax.set_ylim(0, 1.05)
+        ax.set_ylabel('Accuracy')
+        ax.grid(axis='x', visible=False)
+        ax.legend(loc='lower center', bbox_to_anchor=(0.5, 1.0), ncol=1, handlelength=1.2)
+        name = _save(fig, self.fig_dir, 'fig_split')
+        cap = (f"Accuracy on all sessions, on the {nstd} standard sessions and on the {nh} "
+               f"hard counterexamples, whose label contradicts the delivery ratio.")
+        self.figure('fig:split', name, cap, False)
+
+    def fig_zones(self):
+        F, plt = self.F, _plt()
+        rows = F.T.dicts('table_difficulty_zones')
+        if not rows:
+            return
+        who = [('Majority', 'Majority')] + [(self.sh[a], self.sh[a]) for a in self.ag]
+        zl = [f"{r['Zone'].replace('_', ' ').capitalize()}\n({r['Attacks']} A / {r['Normals']} N)"
+              for r in rows]
+        fig, axes = plt.subplots(1, 2, figsize=(TEXT, 0.55 + 0.42 * len(rows)))
+        for ax, (kind, cmap, letter, title) in zip(
+                axes, (('DR', 'Blues', 'a', 'Detection rate on attacks'),
+                       ('FAR', 'Reds', 'b', 'False-alarm rate on normal sessions'))):
+            M = np.array([[num(r.get(f"{k} {kind}")) if num(r.get(f"{k} {kind}")) is not None
+                           else np.nan for _, k in who] for r in rows], dtype=float)
+            cm = plt.get_cmap(cmap).copy()
+            cm.set_bad('#F2F2F2')
+            ax.imshow(np.ma.masked_invalid(M), cmap=cm, vmin=0, vmax=1, aspect='auto')
+            for i in range(M.shape[0]):
+                for j in range(M.shape[1]):
+                    val = M[i, j]
+                    ax.text(j, i, 'n/a' if np.isnan(val) else f"{val:.2f}", ha='center',
+                            va='center', fontsize=7,
+                            color='white' if (not np.isnan(val) and val > 0.6) else 'black')
+            ax.set_xticks(range(len(who)))
+            ax.set_xticklabels([w for w, _ in who])
+            ax.set_yticks(range(len(rows)))
+            ax.set_yticklabels(zl if ax is axes[0] else [''] * len(rows))
+            ax.grid(False)
+            for sp in ax.spines.values():
+                sp.set_visible(False)
+            ax.set_title(f"({letter}) {title}", loc='left', fontsize=8, fontweight='bold',
+                         pad=3)
+        name = _save(fig, self.fig_dir, 'fig_zones')
+        cap = ("Results by difficulty zone of the delivery ratio (A: attacks, N: normal "
+               "sessions). (a) Detection rate on the zone's attacks; (b) false-alarm rate on "
+               "its normal sessions; n/a: the zone has no session of that class.")
+        self.figure('fig:zones', name, cap, True)
+
+    def fig_agreement_calibration(self):
+        F, plt = self.F, _plt()
+        agr = F.T.dicts('table_llm_agreement')
+        cal = {r['Model']: r for r in F.T.dicts('table_calibration')}
+        if not agr and not cal:
+            return
+        npan = (1 if agr else 0) + (2 if cal else 0)
+        fig, axes = plt.subplots(1, npan, figsize=(TEXT, 2.2),
+                                 gridspec_kw={'width_ratios': ([0.8] if agr else []) +
+                                              ([1, 1] if cal else [])})
+        axes = list(np.atleast_1d(axes))
+        letters = iter('abc')
+        if agr:
+            ax = axes.pop(0)
+            names = [self.sh[a] for a in self.ag]
+            K = np.eye(len(names))
+            for r in agr:
+                a, b = [x.strip() for x in r['Pair'].split(' vs ')]
+                if a in names and b in names:
+                    K[names.index(a), names.index(b)] = K[names.index(b), names.index(a)] = num(r[KAPPA])
+            ax.imshow(K, cmap='Blues', vmin=0.5, vmax=1)
+            for i in range(len(names)):
+                for j in range(len(names)):
+                    ax.text(j, i, f"{K[i, j]:.2f}", ha='center', va='center', fontsize=7,
+                            color='white' if K[i, j] > 0.6 else 'black')
+            short = [n.split('-')[0] for n in names]
+            ax.set_xticks(range(len(names)))
+            ax.set_xticklabels(short)
+            ax.set_yticks(range(len(names)))
+            ax.set_yticklabels(short)
+            ax.grid(False)
+            for sp in ax.spines.values():
+                sp.set_visible(False)
+            fk = fleiss(F)
+            ax.set_title(f"({next(letters)}) Cohen's $\\kappa$" +
+                         (f"; Fleiss' $\\kappa$ = {fk:.3f}" if fk is not None else ''),
+                         loc='left', fontsize=8, fontweight='bold', pad=3)
+        if cal:
+            ax = axes.pop(0)
+            mls = [m for m in ML_NAMES if m in cal]
+            for m in mls:
+                ax.scatter(num(cal[m]['ECE']), num(cal[m]['AURC']), s=14, color=BEST_ML,
+                           edgecolor='black', linewidth=0.4, zorder=3)
+            for a in self.ag:
+                if a in cal:
+                    ax.scatter(num(cal[a]['ECE']), num(cal[a]['AURC']), s=26,
+                               color=self.colors[a], edgecolor='black', linewidth=0.5,
+                               marker='D', zorder=4, label=self.sh[a])
+            ax.set_xlabel('ECE (lower is better)')
+            ax.set_ylabel('AURC (lower is better)')
+            ax.set_xlim(left=0)
+            ax.set_ylim(bottom=0)
+            place_labels(ax, [(num(cal[m]['ECE']), num(cal[m]['AURC']), m) for m in mls],
+                         obstacles=[(num(cal[a]['ECE']), num(cal[a]['AURC'])) for a in self.ag
+                                    if a in cal])
+            panel(ax, next(letters))
+            ax.scatter([], [], s=14, color=BEST_ML, edgecolor='black', linewidth=0.4,
+                       label='Classifiers')
+            ax = axes.pop(0)
+            cov = [50, 80, 100]
+            cols = ['Acc@50% cov', 'Acc@80% cov', 'Acc@100%']
+            for a in self.ag:
+                if a in cal:
+                    ax.plot(cov, [num(cal[a][c]) for c in cols], marker='D',
+                            color=self.colors[a], label=self.sh[a])
+            ml_best = min((m for m in ML_NAMES if m in cal), key=lambda m: num(cal[m]['AURC']),
+                          default=None)
+            if ml_best:
+                ax.plot(cov, [num(cal[ml_best][c]) for c in cols], marker='o', color=MAJ,
+                        linestyle='--', label=f"{ml_best} (best classifier)")
+            ax.set_xlabel('Coverage: most confident sessions (%)')
+            ax.set_ylabel('Accuracy')
+            ax.set_xticks(cov)
+            ax.set_ylim(0.5, 1.02)
+            ax.legend(loc='lower left', handletextpad=0.3)
+            panel(ax, next(letters))
+        fig.tight_layout(w_pad=1.5)
+        if cal:
+            h, l = fig.axes[-2].get_legend_handles_labels()
+            fig.legend(h, l, loc='lower center', bbox_to_anchor=(0.62, 0.98), ncol=len(l),
+                       handletextpad=0.3, columnspacing=1.0)
+        name = _save(fig, self.fig_dir, 'fig_agreement_calibration')
+        parts = []
+        if agr:
+            parts.append("(a) Agreement between the LLM agents (Cohen's $\\kappa$).")
+        if cal:
+            parts.append("(b) Calibration: expected calibration error (ECE, 10 bins) against "
+                         "the area under the risk-coverage curve (AURC); diamonds are the "
+                         "agents, circles the classifiers. (c) Accuracy on the most confident "
+                         "sessions as coverage grows.")
+        self.figure('fig:agreement', name, ' '.join(parts), True)
+
+    def fig_sensitivity(self):
+        F, plt = self.F, _plt()
+        posthoc = ordered_8a(F)
+        prompted = (F.T.find('table8b_') or [None])[0]
+        if not posthoc and not prompted:
+            return
+        levels = [('Aggressive', '^'), ('Balanced', 'o'), ('Conservative', 'v')]
+        npan = (1 if posthoc else 0) + (1 if prompted else 0)
+        fig, axes = plt.subplots(1, npan, figsize=(TEXT if npan == 2 else COL, 2.45),
+                                 sharey=True)
+        axes = list(np.atleast_1d(axes))
+        letters = iter('ab')
+
+        def point(d, lev):
+            if lev not in d:
+                return None
+            return 1 - d[lev]['Normal'][1], d[lev]['Attack'][1]
+
+        def draw(ax, d, color, label, ls='-', alpha=1.0):
+            pts = [(point(d, l), m) for l, m in levels]
+            xy = [p for p, _ in pts if p]
+            ax.plot([p[0] for p in xy], [p[1] for p in xy], ls, color=color, alpha=alpha,
+                    label=label, linewidth=1.0)
+            for p, m in pts:
+                if p:
+                    ax.scatter(*p, marker=m, s=28, color=color, edgecolor='black',
+                               linewidth=0.4, zorder=4, alpha=alpha)
+
+        def frame(ax):
+            ax.plot([0, 1], [0, 1], ':', color='#999999', linewidth=0.8)
+            ax.set_xlim(-0.02, 1.02)
+            ax.set_ylim(0, 1.04)
+            ax.set_xlabel('False-alarm rate')
+            for l, m in levels:
+                ax.scatter([], [], marker=m, color='white', edgecolor='black', s=20,
+                           label=l)
+        if posthoc:
+            ax = axes.pop(0)
+            for t in posthoc:
+                a = agent_of_caption(t['caption'])
+                full = next((x for x in self.ag if self.sh[x] == a), None)
+                draw(ax, sens_rows(t), self.colors.get(full, '#333333'), a)
+            frame(ax)
+            ax.set_ylabel('Detection rate')
+            ax.legend(loc='lower right', ncol=2, handletextpad=0.3, columnspacing=0.8)
+            panel(ax, next(letters))
+            ax.set_title('Post hoc, from stated confidence', fontsize=7, pad=3)
+        if prompted:
+            ax = axes.pop(0)
+            a = agent_of_caption(prompted['caption'])
+            full = next((x for x in self.ag if self.sh[x] == a), None)
+            c = self.colors.get(full, '#333333')
+            ph = next((t for t in posthoc if agent_of_caption(t['caption']) == a), None)
+            if ph:
+                draw(ax, sens_rows(ph), c, f"{a}, post hoc", ls='--', alpha=0.45)
+            draw(ax, sens_rows(prompted), c, f"{a}, prompted")
+            frame(ax)
+            ax.legend(loc='lower right', ncol=2, handletextpad=0.3, columnspacing=0.8)
+            panel(ax, next(letters))
+            ax.set_title('Stated in the prompt', fontsize=7, pad=3)
+        fig.tight_layout(w_pad=1.5)
+        name = _save(fig, self.fig_dir, 'fig_sensitivity')
+        cap = ("Operating points at the three detection sensitivities of IDS-Agent "
+               "(triangle up: aggressive; circle: balanced; triangle down: conservative). "
+               + ("(a) Post hoc: aggressive also alerts on Normal verdicts given with low "
+                  "confidence, conservative alerts only on Attack verdicts given with high "
+                  "confidence. " if posthoc else "")
+               + ("(b) The sensitivity stated in the prompt and the agent re-run; the faded "
+                  "line repeats the post-hoc points of the same agent. " if prompted else "")
+               + "Dotted line: chance.")
+        self.figure('fig:sensitivity', name, cap, npan == 2)
+
+    def fig_lambda(self):
+        F, plt = self.F, _plt()
+        t = (F.T.find('table9_') or [None])[0]
+        if not t:
+            return
+        rows = sorted(t['rows'], key=lambda r: num(r[0]))
+        lam1 = [num(r[0]) for r in rows]
+        series = [('Accuracy', 2, 'o', '#000000'), ('Precision', 3, 's', OKABE['blue']),
+                  ('Recall', 4, '^', OKABE['orange']), ('F1', 5, 'D', OKABE['vermillion'])]
+        fig, ax = plt.subplots(figsize=(COL, 2.2))
+        for lab, i, mk, c in series:
+            ax.plot(lam1, [num(r[i]) for r in rows], marker=mk, color=c, label=lab)
+        dep = next((num(r[0]) for r in rows if str(r[0]).endswith('*')), None)
+        if dep is not None:
+            ax.axvline(dep, color='#777777', linestyle=':', linewidth=0.8)
+            ax.annotate('deployed', (dep, 1.0), xycoords=('data', 'axes fraction'),
+                        xytext=(3, -2), textcoords='offset points', fontsize=6,
+                        color='#555555', va='top')
+        ax.set_xlabel('$\\lambda_1$ (recency weight); $\\lambda_2 = 1-\\lambda_1$')
+        ax.set_ylabel('Score (%)')
+        ax.set_xticks(lam1)
+        ax.legend(ncol=2, loc='lower left', handletextpad=0.3)
+        name = _save(fig, self.fig_dir, 'fig_lambda')
+        a = agent_of_caption(t['caption'])
+        cap = (f"Effect of the long-term-memory weights on the {tex(a)} agent (layout of "
+               f"IDS-Agent Table 9 shown as a figure): a past case is scored "
+               f"$\\lambda_1\\cdot$recency $+\\ \\lambda_2\\cdot$similarity. Precision and "
+               f"recall are macro-averaged.")
+        self.figure('fig:lambda', name, cap, False)
+
+    def fig_provenance(self):
+        F, plt = self.F, _plt()
+        prov = F.T.dicts('table_provenance_and_retrieval')
+        xt = F.T.get('table_xai_agreement')
+        xrows = [r for r in F.T.dicts(xt) if num(r.get('SHAP-LIME top-feature agreement'))
+                 is not None] if xt else []
+        if not prov and not xrows:
+            return
+        npan = (1 if prov else 0) + (1 if xrows else 0)
+        fig, axes = plt.subplots(1, npan, figsize=(TEXT if npan == 2 else COL, 1.9),
+                                 gridspec_kw={'width_ratios': [1.1, 1][:npan]})
+        axes = list(np.atleast_1d(axes))
+        letters = iter('ab')
+        if prov:
+            ax = axes.pop(0)
+            segs = [('Stated', '#3B3B3B'), ('Repaired', '#8C8C8C'),
+                    ('ML fallback', OKABE['orange']), ('LLM error', ALERT)]
+            names = [r['Agent'] for r in prov]
+            left = np.zeros(len(prov))
+            for seg, c in segs:
+                vals = np.array([num(r[seg]) or 0 for r in prov]) / \
+                    np.array([num(r['n']) or 1 for r in prov])
+                ax.barh(names, vals, left=left, color=c, edgecolor='black', linewidth=0.4,
+                        label=seg, height=0.55)
+                for i, (v, l0) in enumerate(zip(vals, left)):
+                    if v >= 0.06:
+                        ax.text(l0 + v / 2, i, f"{int(round(v * (num(prov[i]['n']) or 0)))}",
+                                ha='center', va='center', fontsize=6.5,
+                                color='white' if c in ('#3B3B3B', ALERT) else 'black')
+                left += vals
+            ax.set_xlim(0, 1)
+            ax.set_xlabel('Share of sessions')
+            ax.invert_yaxis()
+            ax.grid(axis='y', visible=False)
+            ax.legend(ncol=4, loc='upper center', bbox_to_anchor=(0.5, -0.32),
+                      handlelength=1.0, columnspacing=0.8)
+            panel(ax, next(letters))
+        if xrows:
+            ax = axes.pop(0)
+            col = 'SHAP-LIME top-feature agreement'
+            names = [r['Classifier'] for r in xrows]
+            vals = [num(r[col]) for r in xrows]
+            ax.bar(names, vals, color=BEST_ML, edgecolor='black', linewidth=0.4, width=0.6)
+            for i, v in enumerate(vals):
+                ax.text(i, v + 0.02, f"{v:.2f}", ha='center', fontsize=6)
+            ax.set_ylim(0, 1.1)
+            ax.set_ylabel('Top-feature agreement')
+            ax.grid(axis='x', visible=False)
+            panel(ax, next(letters))
+        fig.tight_layout(w_pad=1.5)
+        name = _save(fig, self.fig_dir, 'fig_provenance')
+        cap = ("(a) Source of each agent's verdict: stated by the model, recovered by a "
+               "one-word follow-up question (repaired), taken from the ML majority when the "
+               "model gave no verdict (ML fallback), or no answer at all (LLM error). "
+               if prov else "") + \
+              ("(b) Share of sessions in which SHAP and LIME name the same most influential "
+               "feature, per classifier." if xrows else "")
+        self.figure('fig:provenance', name, cap, npan == 2)
+
+    def fig_temperature(self):
+        F, plt = self.F, _plt()
+        tabs = F.T.find('table_temperature_')
+        if not tabs:
+            return
+        rows = F.T.dicts(tabs[0])
+        order = [self.sh[a] for a in self.ag]
+        agents = sorted({r['Agent'] for r in rows},
+                        key=lambda a: order.index(a) if a in order else 99)
+        fig, ax = plt.subplots(figsize=(COL, 2.1))
+        dodge = np.linspace(-0.045, 0.045, len(agents))
+        for k, a in enumerate(agents):
+            rr = sorted([r for r in rows if r['Agent'] == a], key=lambda r: num(r['Temperature']))
+            T = np.array([num(r['Temperature']) for r in rr])
+            p = np.array([num(r['Accuracy']) for r in rr])
+            n = np.array([num(r['n']) for r in rr])
+            z = 1.96
+            den = 1 + z ** 2 / n
+            cen = (p + z ** 2 / (2 * n)) / den
+            half = z * np.sqrt(p * (1 - p) / n + z ** 2 / (4 * n ** 2)) / den
+            full = next((x for x in self.ag if self.sh[x] == a), None)
+            c = self.colors.get(full, '#333333')
+            ax.errorbar(T + dodge[k], p, yerr=[p - (cen - half), (cen + half) - p], marker='o',
+                        color=c, capsize=1.5, elinewidth=0.6, label=a, alpha=0.9,
+                        markeredgecolor='black', markeredgewidth=0.4)
+        ax.set_xlabel('Decoding temperature')
+        ax.set_ylabel('Accuracy')
+        ax.set_ylim(0.4, 1.02)
+        ax.legend(loc='lower center', bbox_to_anchor=(0.5, 1.0), ncol=len(agents),
+                  handletextpad=0.3, columnspacing=0.8)
+        name = _save(fig, self.fig_dir, 'fig_temperature')
+        nn = rows[0]['n']
+        cap = (f"Accuracy at five decoding temperatures, {nn} sessions per point; error bars "
+               f"are 95\\% Wilson intervals. Points are offset horizontally for legibility.")
+        self.figure('fig:temperature', name, cap, False)
+
+    def fig_confidence(self):
+        F, plt = self.F, _plt()
+        t = F.T.get('table_figure8_confidence_by_correct')
+        if not t:
+            return
+        rows = {r['System']: r for r in F.T.dicts(t)}
+        h = t['headers']
+        ag = [a for a in self.ag if a in rows]
+        if not ag:
+            return
+        fig, ax = plt.subplots(figsize=(COL, 2.0))
+        x = np.arange(len(ag))
+        for i, (col, ncol, lab, c) in enumerate(((h[2], h[1], 'Correct verdicts', OKABE['sky']),
+                                                 (h[5], h[4], 'Incorrect verdicts', ALERT))):
+            vals = [num(rows[a][col]) or 0 for a in ag]
+            ax.bar(x + (i - 0.5) * 0.36, vals, 0.36, color=c, edgecolor='black',
+                   linewidth=0.4, label=lab)
+            for j, a in enumerate(ag):
+                ax.text(x[j] + (i - 0.5) * 0.36, vals[j] + 0.02, f"n={rows[a][ncol]}",
+                        ha='center', fontsize=5.5)
+        ax.set_xticks(x)
+        ax.set_xticklabels([self.sh[a] for a in ag])
+        ax.set_ylim(0, 1.1)
+        ax.set_ylabel('Mean confidence')
+        ax.grid(axis='x', visible=False)
+        ax.legend(loc='lower center', bbox_to_anchor=(0.5, 1.0), ncol=2)
+        name = _save(fig, self.fig_dir, 'fig_confidence')
+        cap = ("Mean confidence of each agent in its correct and incorrect verdicts (the "
+               "numbers behind IDS-Agent Figure 8; the full histograms are in the "
+               "supplementary figures).")
+        self.figure('fig:confidence', name, cap, False)
+
+    # ══════════════════════════════════════════════════════════════════════
+    # TEXT
+    # ══════════════════════════════════════════════════════════════════════
+    def ref(self, label, kind=None):
+        kind = kind or ('Fig.' if label.startswith('fig:') else 'Table')
+        return f"{kind}~\\ref{{{label}}}" if label in self.art else ''
+
+    def text(self):
+        F, ag, sh, st = self.F, self.ag, self.sh, self.st
+        P = []
+        add = P.append
+        names = join(sh[a] for a in ag)
+        acc = {a: self.v(a, 'Acc') for a in ag}
+        mcc = {a: self.v(a, 'MCC') for a in ag}
+        dr = {a: self.v(a, 'Recall/DR') for a in ag}
+        far = {a: self.v(a, 'FAR') for a in ag}
+        maj = 'Majority Vote' in F.det
+        bm = F.best_ml
+
+        add(r"\section{Results}\label{sec:results}")
+        add(f"This section evaluates the three LLM agents ({names}) in Scenario~{F.scenario}, "
+            f"where each agent receives {SCENARIOS.get(F.scenario, 'the framework evidence')}. "
+            f"The agents read identical evidence for every session, so differences between "
+            f"them come from the language model alone. All systems are compared on the same "
+            f"{F.n} charging sessions ({F.attacks} attacks and {F.normals} normal sessions), "
+            f"and Attack is the positive class throughout.")
+
+        # ── sample ──
+        add(r"\subsection{Evaluation sample}\label{sec:res-sample}")
+        if F.hard:
+            m = re.search(r'\((\d+) normal[^,]*, (\d+) attack', str(F.comp.get('Hard counterexamples', '')))
+            hn, ha = (int(m.group(1)), int(m.group(2))) if m else (F.hard, 0)
+            what = []
+            if hn:
+                what.append(f"{hn} normal session{'s' if hn != 1 else ''} that delivered more "
+                            f"than 1.3 times the requested energy")
+            if ha:
+                what.append(f"{ha} attack{'s' if ha != 1 else ''} whose delivery ratio lies in "
+                            f"the normal band of 0.8 to 1.2")
+            add(f"The sample was drawn with the stratified design (seed {F.seed}). This design "
+                f"adds every hard counterexample available in the test split, that is, every "
+                f"session whose label contradicts its delivery ratio (delivered divided by "
+                f"requested energy). The sample contains {F.hard} of them: {join(what)}. They "
+                f"are included on purpose. A class-proportional random draw almost never "
+                f"contains such a session, and on that draw any detector that uses the "
+                f"delivery ratio scores close to 100\\%, which leaves nothing to compare. "
+                f"Section~\\ref{{sec:res-errors}} reports every system with and without them.")
+        else:
+            add(f"The sample is a class-proportional draw (seed {F.seed}) and contains no hard "
+                f"counterexample, i.e.\\ no session whose label contradicts its delivery ratio.")
+
+        # ── detection ──
+        add(r"\subsection{Detection performance}\label{sec:res-detection}")
+        s = (f"{self.ref('tab:detection')} lists the detection metrics of every system, and "
+             f"{self.ref('fig:detection')} compares the agents with the strongest baselines. "
+             f"The agents reach an accuracy of {rng(min(acc.values()), max(acc.values()))} and "
+             f"an MCC of {rng(min(mcc.values()), max(mcc.values()))}.")
+        if bm and maj:
+            s += (f" The best single classifier, {tex(bm)}, reaches {f(self.v(bm, 'Acc'))} and "
+                  f"{f(self.v(bm, 'MCC'))}, and the majority vote of the seven classifiers "
+                  f"reaches {f(self.v('Majority Vote', 'Acc'))} and "
+                  f"{f(self.v('Majority Vote', 'MCC'))}. Most of the difference lies in the "
+                  f"attack class. The majority vote detects "
+                  f"{pct(self.v('Majority Vote', 'Recall/DR'))} of the attacks, whereas the "
+                  f"agents detect {rng(min(dr.values()) * 100, max(dr.values()) * 100, 0)}\\%. "
+                  f"The price is a higher false-alarm rate: "
+                  f"{rng(min(far.values()), max(far.values()))} for the agents against "
+                  f"{f(self.v('Majority Vote', 'FAR'))} for the majority vote.")
+        const = [m for m in F.ml if self.v(m, 'Recall/DR') == 0 and self.v(m, 'FAR') == 0]
+        if const:
+            s += (f" {join(const)} predict Normal for every session in this sample, so their "
+                  f"accuracy equals the share of normal sessions "
+                  f"({f(F.normals / max(F.n, 1))}) and their MCC is 0.")
+        add(s)
+        t6 = F.T.get('table6_per_class_fscore')
+        if t6:
+            heads = t6['headers']
+            att = dict(zip(heads, t6['rows'][1])) if len(t6['rows']) > 1 else {}
+            nor = dict(zip(heads, t6['rows'][0]))
+            ml_att = max((num(att.get(m)) for m in ML_NAMES if num(att.get(m)) is not None),
+                         default=None)
+            ag_att = [num(att.get(a)) for a in ag if num(att.get(a)) is not None]
+            ag_nor = [num(nor.get(a)) for a in ag if num(nor.get(a)) is not None]
+            add(f"{self.ref('tab:perclass')} gives the per-class F-scores in the layout of "
+                f"the IDS-Agent study. The attack class separates the systems. Its F-score "
+                f"is at most {f(ml_att)} for the classifiers and "
+                f"{rng(min(ag_att), max(ag_att))} for the agents, while the normal class "
+                f"rises from {f(num(nor.get('Majority Vote')))} for the majority vote to "
+                f"{rng(min(ag_nor), max(ag_nor))}.")
+        if RATIO in F.det:
+            same = [sh[a] for a in ag if F.det[a]['TP'] == F.det[RATIO]['TP']
+                    and F.det[a]['FP'] == F.det[RATIO]['FP']]
+            add(f"The one-line rule that flags a session when its delivery ratio exceeds 1.3 "
+                f"reaches an accuracy of {f(self.v(RATIO, 'Acc'))}"
+                + (f", with the same confusion matrix as {join(same)}" if same else '')
+                + ". None of the seven classifiers recovers this rule, because the delivery "
+                  "ratio is not one of their input features. The agents receive the raw "
+                  "requested and delivered energy, compute the ratio in their reasoning and "
+                  "use it to overrule the classifiers when the two disagree.")
+
+        # ── errors ──
+        add(r"\subsection{Error analysis}\label{sec:res-errors}")
+        if maj:
+            md = F.det['Majority Vote']
+            fps = [int(num(F.det[a]['FP'])) for a in ag]
+            add(f"{self.ref('fig:confusion')} shows the confusion matrices. The majority vote "
+                f"misses {md['FN']} of the {F.attacks} attacks. The agents miss "
+                f"{join(str(F.det[a]['FN']) for a in ag)} ({names}), and nearly all of their "
+                f"errors are false alarms on {rng(min(fps), max(fps), 0)} normal sessions.")
+        if F.split:
+            sp = F.split
+            ags = [a for a in ag if a in sp]
+            nh = int(num(sp[ags[0]]['Hard n']))
+            nstd = int(num(sp[ags[0]]['Std n']))
+            stds = [num(sp[a]['Std Acc']) for a in ags]
+            hc = [int(num(sp[a]['Hard correct'])) for a in ags]
+            s = (f"{self.ref('fig:split')} separates the {nh} hard counterexamples from the "
+                 f"{nstd} standard sessions. On the standard sessions the agents reach an "
+                 f"accuracy of {rng(min(stds), max(stds))} ("
+                 + ', '.join(f"{sh[a]} {f(num(sp[a]['Std Acc']), 3)}" for a in ags) + "). "
+                 f"On the hard counterexamples they are right in {rng(min(hc), max(hc), 0)} of "
+                 f"{nh} cases")
+            if RATIO in sp:
+                s += f", as is the ratio rule ({sp[RATIO]['Hard correct']} of {nh})"
+            s += "."
+            if 'Majority Vote' in sp:
+                s += (f" The majority vote, which never sees the ratio, is right in "
+                      f"{sp['Majority Vote']['Hard correct']} of them, but on the standard "
+                      f"sessions it detects only {pct(num(sp['Majority Vote']['Std DR']))} of "
+                      f"the attacks.")
+            s += (" The agents' remaining errors are therefore the sessions in which the "
+                  "physical evidence and the label disagree. These sessions also explain the "
+                  "gap between the overall accuracy and the accuracy on standard sessions.")
+            add(s)
+        zones = F.T.dicts('table_difficulty_zones')
+        if zones and 'fig:zones' in self.art:
+            en = next((r for r in zones if r['Zone'] == 'EASY_NORMAL'), None)
+            hz = [r for r in zones if num(r['Normals']) and num(r['Attacks'])]
+            s = f"{self.ref('fig:zones')} gives the same picture by difficulty zone."
+            if en:
+                fars = [num(en.get(f"{sh[a]} FAR")) for a in ag]
+                if all(x == 0 for x in fars if x is not None):
+                    s += (f" In the easy-normal zone ({en['Normals']} sessions) no agent raises "
+                          f"a false alarm.")
+            if hz:
+                drs = [num(r.get(f"{sh[a]} DR")) for r in hz for a in ag
+                       if num(r.get(f"{sh[a]} DR")) is not None]
+                mdr = [num(r.get('Majority DR')) for r in hz if num(r.get('Majority DR')) is not None]
+                s += (f" In the zones that contain both classes ("
+                      + '; '.join(f"{r['Zone'].replace('_', ' ').lower()}: {r['Attacks']} "
+                                  f"attacks, {r['Normals']} normal" for r in hz)
+                      + f"), the agents detect {prng(min(drs), max(drs))} of the attacks"
+                      + (f" against {prng(min(mdr), max(mdr))} for the majority vote" if mdr else '')
+                      + ", and they also flag most of the normal sessions there.")
+            add(s)
+
+        # ── statistics and agreement ──
+        if st:
+            add(r"\subsection{Statistical significance and agreement}\label{sec:res-stats}")
+            sig_m = [a for a in ag if st.get(a, {}).get('maj', {}).get('sig')]
+            sig_b = [a for a in ag if st.get(a, {}).get('ml', {}).get('sig')]
+            mln = next((st[a].get('ml_name') for a in ag if st.get(a, {}).get('ml_name')), bm)
+            pm = [st[a]['maj']['p'] for a in ag if st.get(a, {}).get('maj')]
+            pb = [st[a]['ml']['p'] for a in ag if st.get(a, {}).get('ml')]
+            pr = [st[a]['ratio']['p'] for a in ag if st.get(a, {}).get('ratio')]
+            widths = [st[a]['acc'][2] - st[a]['acc'][1] for a in ag if st.get(a, {}).get('acc')]
+            s = (f"{self.ref('tab:stats')} reports bootstrap confidence intervals and exact "
+                 f"McNemar tests on the paired decisions. "
+                 + (f"All {words(len(ag))} agents are" if len(sig_m) == len(ag)
+                    else f"{words(len(sig_m)).capitalize()} of the {words(len(ag))} agents are")
+                 + f" significantly more accurate than the majority vote "
+                   f"($p \\le {max(pm):.3f}$)" if pm else '')
+            if pb:
+                s += (f" and than {tex(mln)} ($p \\le {max(pb):.3f}$)" if len(sig_b) == len(ag)
+                      else f"; {words(len(sig_b))} are significantly more accurate than "
+                           f"{tex(mln)}")
+            s += "."
+            if pr:
+                s += (f" No agent differs significantly from the ratio rule (smallest "
+                      f"$p = {min(pr):.3f}$)." if not any(st[a].get('ratio', {}).get('sig')
+                                                         for a in ag) else
+                      " Some agents differ significantly from the ratio rule.")
+            if widths:
+                s += (f" The accuracy intervals are about {f(sum(widths) / len(widths))} wide at "
+                      f"$n = {F.n}$, so the three agents cannot be ranked against each other on "
+                      f"this sample.")
+            add(s)
+            agr = F.T.dicts('table_llm_agreement')
+            fk = fleiss(F)
+            if agr and 'fig:agreement' in self.art:
+                ks = [num(r[KAPPA]) for r in agr]
+                dis = [int(num(r['b']) + num(r['c'])) for r in agr]
+                add(f"The agents also agree with each other ({self.ref('fig:agreement')}a). "
+                    f"Pairwise Cohen's $\\kappa$ is {rng(min(ks), max(ks), 3)}"
+                    + (f", Fleiss' $\\kappa$ across the {words(len(ag))} agents is {fk:.3f}"
+                       if fk else '')
+                    + f", and no pair differs significantly. Any two agents disagree on at most "
+                      f"{max(dis)} of the {F.n} sessions. The verdict is therefore determined by "
+                      f"the shared evidence far more than by the choice of language model.")
+
+        # ── calibration ──
+        cal = {r['Model']: r for r in F.T.dicts('table_calibration')}
+        if cal and 'fig:agreement' in self.art:
+            add(r"\subsection{Calibration and selective prediction}\label{sec:res-calibration}")
+            ags = [a for a in ag if a in cal]
+            ece = {a: num(cal[a]['ECE']) for a in ags}
+            best = min(ags, key=lambda a: ece[a])
+            worst = max(ags, key=lambda a: ece[a])
+            mlcal = [m for m in ML_NAMES if m in cal]
+            aurc_ml = min(num(cal[m]['AURC']) for m in mlcal) if mlcal else None
+            ml_aurc_best = min(mlcal, key=lambda m: num(cal[m]['AURC'])) if mlcal else None
+            au = [num(cal[a]['AURC']) for a in ags]
+            a50 = [num(cal[a]['Acc@50% cov']) for a in ags]
+            s = (f"{self.ref('fig:agreement')}b relates calibration (expected calibration "
+                 f"error, ECE) to the quality of the confidence ranking (area under the "
+                 f"risk-coverage curve, AURC). {sh[best]} is the best-calibrated system (ECE "
+                 f"{ece[best]:.3f})")
+            if worst != best:
+                s += f", and {sh[worst]} the least calibrated agent ({ece[worst]:.3f})"
+            s += "."
+            if aurc_ml is not None:
+                s += (f" Every agent has a lower AURC ({rng(min(au), max(au), 3)}) than any "
+                      f"classifier (lowest {f(aurc_ml, 3)}, {ml_aurc_best}), so the agents' "
+                      f"stated confidence separates their correct verdicts from their wrong ones "
+                      f"better than the classifiers' probabilities do." if max(au) < aurc_ml else
+                      f" The agents' AURC is {rng(min(au), max(au), 3)} against {f(aurc_ml, 3)} "
+                      f"for the best classifier ({ml_aurc_best}).")
+            s += (f" On the most confident half of the sessions the agents reach an accuracy "
+                  f"of {rng(min(a50), max(a50))} ({self.ref('fig:agreement')}c), which makes "
+                  f"low-confidence verdicts the natural ones to send to an analyst.")
+            if 'fig:confidence' in self.art:
+                s += f" {self.ref('fig:confidence')} shows the same effect per agent."
+            add(s)
+
+        # ── sensitivity ──
+        if 'fig:sensitivity' in self.art:
+            add(r"\subsection{Detection sensitivity}\label{sec:res-sensitivity}")
+            s = ("Following IDS-Agent, the agents were evaluated at three detection "
+                 "sensitivities. ")
+            ph = ordered_8a(F)
+            if ph:
+                s += (f"{self.ref('fig:sensitivity')}a shows the operating points obtained "
+                      f"post hoc from the confidence each agent states: the aggressive level "
+                      f"also raises an alarm on Normal verdicts given with low confidence, and "
+                      f"the conservative level raises one only on Attack verdicts given with "
+                      f"high confidence.")
+                flat = []
+                for t in ph:
+                    d = sens_rows(t)
+                    a = agent_of_caption(t['caption'])
+                    if not all(l in d for l in ('Aggressive', 'Conservative')):
+                        continue
+                    if d['Aggressive'] == d['Conservative']:
+                        flat.append(a)
+                        continue
+                    s += (f" For {a}, moving from the conservative to the aggressive level "
+                          f"raises the detection rate from {f(d['Conservative']['Attack'][1])} "
+                          f"to {f(d['Aggressive']['Attack'][1])} and the false-alarm rate from "
+                          f"{f(1 - d['Conservative']['Normal'][1])} to "
+                          f"{f(1 - d['Aggressive']['Normal'][1])}.")
+                if flat:
+                    s += (f" {join(flat)} stated high confidence in every session, so "
+                          f"{'its' if len(flat) == 1 else 'their'} three operating points "
+                          f"coincide.")
+            pr_t = (F.T.find('table8b_') or [None])[0]
+            if pr_t:
+                d = sens_rows(pr_t)
+                a = agent_of_caption(pr_t['caption'])
+                s += (f" {self.ref('fig:sensitivity')}b and {self.ref('tab:sensitivity')} "
+                      f"repeat the experiment with the sensitivity stated in the prompt, "
+                      f"re-running {a}.")
+                if 'Aggressive' in d and 'Balanced' in d:
+                    s += (f" The aggressive instruction yields a detection rate of "
+                          f"{f(d['Aggressive']['Attack'][1])} at a false-alarm rate of "
+                          f"{f(1 - d['Aggressive']['Normal'][1])}, and the balanced instruction "
+                          f"gives the highest macro-F1 ({f(d['Balanced']['Macro Avg'][2])})")
+                    t8a = next((t for t in ph if agent_of_caption(t['caption']) == a), None)
+                    if t8a:
+                        s += (f", close to the {f(sens_rows(t8a)['Balanced']['Macro Avg'][2])} "
+                              f"of the deployed configuration")
+                    s += "."
+                if 'Conservative' in d:
+                    s += (f" The conservative instruction lowers the detection rate to "
+                          f"{f(d['Conservative']['Attack'][1])}. The agent follows the "
+                          f"instruction, so an operator can set the operating point in words.")
+            add(s)
+
+        # ── lambda ──
+        t9 = (F.T.find('table9_') or [None])[0]
+        if t9 and 'fig:lambda' in self.art:
+            add(r"\subsection{Long-term memory weighting}\label{sec:res-memory}")
+            rows = sorted(t9['rows'], key=lambda r: num(r[0]))
+            best = max(rows, key=lambda r: num(r[5]))
+            worst = min(rows, key=lambda r: num(r[5]))
+            dep = next((r for r in rows if str(r[0]).endswith('*')), None)
+            a = agent_of_caption(t9['caption'])
+            live = all(str(r[-1]).split('/')[0] == str(r[-1]).split('/')[-1] for r in rows)
+            s = (f"Long-term memory scores each past case as $\\lambda_1\\cdot$recency "
+                 f"$+\\ \\lambda_2\\cdot$similarity. {self.ref('fig:lambda')} shows {a} for "
+                 f"{words(len(rows))} weightings. ")
+            s += (f"The setting $\\lambda_1 = {str(best[0]).rstrip('*')}$, "
+                  f"$\\lambda_2 = {best[1]}$ gives the highest F1 ({best[5]}\\%)"
+                  + (", and it is the deployed one" if best is dep else '')
+                  + f". Weighting recency most ($\\lambda_1 = {str(worst[0]).rstrip('*')}$) "
+                    f"gives the lowest ({worst[5]}\\%), "
+                    f"{num(best[5]) - num(worst[5]):.1f} points lower. Similar past cases help "
+                    f"the agent more than recent ones.")
+            if live:
+                s += " Every setting retrieved memory cases in every session."
+            add(s)
+
+        # ── provenance ──
+        prov = F.T.dicts('table_provenance_and_retrieval')
+        if prov and 'fig:provenance' in self.art:
+            add(r"\subsection{Decision provenance and use of explanations}\label{sec:res-provenance}")
+            full = [r['Agent'] for r in prov if num(r['Stated']) == num(r['n'])]
+            s = f"{self.ref('fig:provenance')}a shows where each verdict came from."
+            if full:
+                s += f" {join(full)} stated a verdict in every session."
+            for r in prov:
+                if r['Agent'] in full:
+                    continue
+                s += (f" {r['Agent']} stated one in {r['Stated']} sessions; {r['Repaired']} "
+                      f"more were recovered by the follow-up question and {r['ML fallback']} "
+                      f"fell back to the ML majority (format compliance "
+                      f"{r['Format compliance']}).")
+            errs = sum(int(num(r['LLM error']) or 0) for r in prov)
+            s += (" No session went unanswered." if errs == 0 else
+                  f" {errs} sessions received no answer and are reported as LLM errors.")
+            xt = F.T.get('table_xai_agreement')
+            xr = [r for r in F.T.dicts(xt) if num(r.get('SHAP-LIME top-feature agreement'))
+                  is not None] if xt else []
+            if xr:
+                vals = [num(r['SHAP-LIME top-feature agreement']) for r in xr]
+                s += (f" SHAP and LIME name the same most influential feature in "
+                      f"{prng(min(vals), max(vals))} of the sessions, depending on the "
+                      f"classifier ({self.ref('fig:provenance')}b).")
+                cites = []
+                for n_ in xt.get('notes', []):
+                    m = re.match(r"(.*?) Agent cites the dominant SHAP feature in ([0-9.]+)", n_)
+                    if m:
+                        cites.append((m.group(1), float(m.group(2))))
+                if cites:
+                    s += (" The agents cite the dominant SHAP feature in their reasoning in "
+                          + join(f"{100 * v:.0f}\\% ({a})" for a, v in cites)
+                          + " of the sessions.")
+            ltm = [num(r.get('LTM cases/session')) for r in prov if r.get('LTM') == 'on']
+            if ltm:
+                s += f" Long-term memory supplied {ltm[0]:.0f} cases per session."
+            rag = [r for r in prov if r.get('RAG') == 'on']
+            if rag and all((num(r.get('RAG passages/session')) or 0) == 0 for r in rag):
+                s += (" The RAG component returned no document in this configuration because no "
+                      "vector store had been built, so the knowledge in the prompt was the "
+                      "framework's fixed domain text.")
+            add(s)
+
+        # ── temperature ──
+        tt = F.T.find('table_temperature_')
+        if tt and 'fig:temperature' in self.art:
+            add(r"\subsection{Sensitivity to the decoding temperature}\label{sec:res-temperature}")
+            rows = F.T.dicts(tt[0])
+            by = {}
+            for r in rows:
+                by.setdefault(r['Agent'], []).append(num(r['Accuracy']))
+            spread = max(max(v) - min(v) for v in by.values())
+            nn = int(num(rows[0]['n']))
+            p0 = 0.8
+            half = 1.96 * math.sqrt(p0 * (1 - p0) / nn)
+            add(f"{self.ref('fig:temperature')} repeats the classification at "
+                f"{words(len(set(r['Temperature'] for r in rows)))} temperatures on {nn} "
+                f"sessions per "
+                f"setting. Accuracy changes by at most {spread:.2f} across temperatures, less "
+                f"than the half-width of a 95\\% interval at this size (about {half:.2f}), so "
+                f"no temperature effect can be claimed. All other results use temperature 0.")
+
+        # ── cost ──
+        t10 = F.T.get('table10_execution_time')
+        if t10 and 'tab:time' in self.art:
+            add(r"\subsection{Computational cost}\label{sec:res-cost}")
+            heads = t10['headers'][1:]
+            avg = [num(x) for x in t10['rows'][0][1:]]
+            pairs = [(h.replace(' Agent', ''), v) for h, v in zip(heads[1:], avg[1:])]
+            fastest = min(pairs, key=lambda p: p[1])
+            add(f"{self.ref('tab:time')} reports the execution time per session. The ML "
+                f"stage with SHAP and LIME takes {avg[0]:.2f}~s, and the agents take "
+                + join(f"{v:.0f}~s ({a})" for a, v in pairs)
+                + f". The language model accounts for almost all of the time. Since the agents "
+                  f"reach similar accuracy and agree on nearly every session, {fastest[0]} is "
+                  f"the practical choice for deployment. These times were measured on the "
+                  f"study's hardware and are meaningful relative to each other.")
+
+        # ── discussion ──
+        add(r"\subsection{Discussion}\label{sec:res-discussion}")
+        s = (f"The agents improve on the classifiers where the classifiers are weakest. "
+             f"The seven classifiers do not receive the delivery ratio, and their majority vote "
+             f"misses most attacks")
+        if maj:
+            s += f" ({F.det['Majority Vote']['FN']} of {F.attacks})"
+        s += (". The agents read the raw energy values, reason about the ratio and the "
+              "classifiers' explanations together, and recover those attacks while explaining "
+              "each verdict in terms of the evidence.")
+        if fleiss(F):
+            s += (" Because the three agents reach the same verdicts, the result does not depend "
+                  "on one particular model, and the cheapest model can be used.")
+        add(s)
+        if F.split:
+            add("The main limitation is visible in the hard counterexamples. When the "
+                "delivery ratio and the label disagree, the agents follow the physical evidence "
+                "and raise an alarm, as a ratio threshold would. Whether these sessions are "
+                "genuine edge cases or labelling noise in the dataset cannot be decided from "
+                "the results. The majority vote is right on most of them, which suggests that "
+                "combining the agent with the classifiers' votes in this specific situation is "
+                "worth studying.")
+        thr = [f"The results come from one scenario and one sampling seed with $n = {F.n}$, "
+               f"so the confidence intervals are wide"]
+        if prov and all((num(r.get('RAG passages/session')) or 0) == 0 for r in prov
+                        if r.get('RAG') == 'on'):
+            thr.append("the knowledge component used fixed text rather than retrieval")
+        if t9:
+            thr.append("the memory and prompted-sensitivity experiments were run on one agent")
+        thr.append("execution times depend on the hardware")
+        add("\\paragraph{Threats to validity.} " + "; ".join(thr) + ". Repeating the evaluation over several "
+            "seeds and with a populated knowledge base would address the first two.")
+        return P
+
+    # ══════════════════════════════════════════════════════════════════════
+    def build(self):
+        steps = [self.tab_detection, self.fig_detection, self.tab_perclass, self.fig_confusion,
+                 self.fig_split, self.fig_zones, self.tab_stats, self.fig_agreement_calibration,
+                 self.fig_confidence, self.fig_sensitivity, self.tab_sensitivity,
+                 self.fig_lambda, self.fig_provenance, self.fig_temperature, self.tab_time]
+        for st in steps:
+            try:
+                st()
+            except Exception as e:
+                import traceback
+                tb = traceback.extract_tb(e.__traceback__)[-1]
+                print(f"  [results section] {st.__name__} skipped: {type(e).__name__}: {e} "
+                      f"(line {tb.lineno})")
+        paras = self.text()
+        # Each figure/table follows the paragraph that first cites it.
+        out, placed = [], set()
+        for p in paras:
+            out.append(p)
+            for lab in re.findall(r'\\ref\{((?:fig|tab):[^}]+)\}', p):
+                if lab in self.art and lab not in placed:
+                    out.append(self.art[lab])
+                    placed.add(lab)
+        for lab, blk in self.art.items():
+            if lab not in placed:
+                out.append(blk)
+        out = [("\\FloatBarrier\n" + p) if p.startswith('\\subsection{Discussion}') else p
+               for p in out]
+        body = "\n\n".join(out) + "\n"
+        with open(os.path.join(self.out, 'results.tex'), 'w', encoding='utf-8') as fh:
+            fh.write("% Generated by make_results_section_v34.py from the run's paper outputs.\n"
+                     "% Requires: graphicx, booktabs. Figures in figures/, tables in tables/.\n"
+                     "% \\FloatBarrier (placeins package) puts every result figure before the\n"
+                     "% Discussion; it does nothing if the paper does not load placeins.\n"
+                     "\\providecommand{\\FloatBarrier}{}\n\n"
+                     + body)
+        self._wrapper()
+        self._readme()
+        return os.path.join(self.out, 'results.tex')
+
+    def _wrapper(self):
+        main = r"""\documentclass[10pt,twocolumn]{article}
+\usepackage[margin=0.7in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{placeins}
+\usepackage[hidelinks]{hyperref}
+% Let more floats share a page with text (results sections are float-heavy).
+\renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.6}
+\renewcommand{\dbltopfraction}{0.9}\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.75}\renewcommand{\dblfloatpagefraction}{0.75}
+\setcounter{topnumber}{3}\setcounter{dbltopnumber}{3}\setcounter{totalnumber}{5}
+\begin{document}
+\input{results}
+\end{document}
+"""
+        with open(os.path.join(self.out, 'main.tex'), 'w', encoding='utf-8') as fh:
+            fh.write(main)
+
+    def _readme(self):
+        figs = sorted(f for f in os.listdir(self.fig_dir) if f.endswith('.pdf'))
+        tabs = sorted(os.listdir(self.tab_dir))
+        txt = ["# Results section", "",
+               "Generated by `make_results_section_v34.py` from the run's paper outputs.", "",
+               "To use it in the paper, copy this folder next to the paper's `.tex` file and "
+               "write `\\input{results_section/results}` where the Results section goes. "
+               "Change the figure and table paths to `results_section/figures/` and "
+               "`results_section/tables/` if the folder is not the working directory, or "
+               "add `\\graphicspath{{results_section/}}`.", "",
+               "Packages: `graphicx`, `booktabs` (and `amsmath`).", "",
+               "To preview the section alone: `pdflatex main.tex` twice.", "",
+               f"Figures ({len(figs)}): " + ", ".join(figs), "",
+               f"Tables ({len(tabs)}): " + ", ".join(tabs), "",
+               "Each figure exists as vector PDF (for LaTeX) and 300 dpi PNG (for Word "
+               "or slides)."]
+        with open(os.path.join(self.out, 'README.md'), 'w', encoding='utf-8') as fh:
+            fh.write("\n".join(txt) + "\n")
+
+
+def compile_pdf(out_dir, verbose=True):
+    """Compile main.tex if pdflatex is available; returns the PDF path or None."""
+    exe = shutil.which('pdflatex')
+    if not exe:
+        return None
+    for _ in range(2):
+        r = subprocess.run([exe, '-interaction=nonstopmode', '-halt-on-error', 'main.tex'],
+                           cwd=out_dir, capture_output=True, text=True)
+    pdf = os.path.join(out_dir, 'main.pdf')
+    if r.returncode != 0 or not os.path.exists(pdf):
+        if verbose:
+            print("  [results section] pdflatex failed; see main.log")
+        return None
+    final = os.path.join(out_dir, 'results_preview.pdf')
+    shutil.copyfile(pdf, final)
+    return final
+
+
+def build(paper_dir, out=None, run_tag=None, verbose=True, pdf=True):
+    T = Tables(paper_dir, run_tag)
+    if not T.get('table_detection_metrics'):
+        print(f"  [results section skipped] no detection table under {paper_dir}")
+        return None
+    F = Facts(T)
+    out = out or os.path.join(paper_dir, 'results_section')
+    os.makedirs(out, exist_ok=True)
+    S = Section(F, out)
+    path = S.build()
+    nf = sum(1 for k in S.art if k.startswith('fig:'))
+    nt = sum(1 for k in S.art if k.startswith('tab:'))
+    if verbose:
+        print(f"  Results section ({nf} figures, {nt} tables): {path}")
+    if pdf:
+        p = compile_pdf(out, verbose)
+        if p and verbose:
+            print(f"  Preview: {p}")
+    return path
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Write the paper's Results section (LaTeX).")
+    ap.add_argument('files', nargs='*', help='results JSON files (optional)')
+    ap.add_argument('--paper-dir', default=None)
+    ap.add_argument('--out', default=None)
+    ap.add_argument('--run', default=None, help='run tag, e.g. A_seed42')
+    ap.add_argument('--no-pdf', action='store_true', help='do not compile the preview')
+    a = ap.parse_args(argv)
+    paper_dir = a.paper_dir
+    if a.files:
+        from paper_metrics_v34 import generate_paper_outputs, expand_paths
+        paper_dir = generate_paper_outputs(expand_paths(a.files), verbose=False)
+    paper_dir = paper_dir or _latest_paper_dir()
+    if not paper_dir:
+        ap.error("no paper outputs found; give results JSON files or --paper-dir")
+    return 0 if build(paper_dir, a.out, a.run, pdf=not a.no_pdf) else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

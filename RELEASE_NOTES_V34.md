@@ -186,13 +186,43 @@ disagree.
   tables. Regenerate it from the results JSON to add Figure 8, ROC/PR and the
   reliability diagram.
 
+### 6c. Results section for the paper (`make_results_section_v34.py`)
+
+Every run also writes the paper's Results section, in LaTeX, to
+`ev_ids_workspace_v6/results/paper/<timestamp>/results_section/`.
+
+- `results.tex` is the section text: one subsection per result plus a
+  Discussion with threats to validity. Every number and sentence is computed
+  from the run, and every figure and table is cited and discussed.
+- **9 figures** are drawn with matplotlib. Each is saved as vector PDF and as a
+  300 dpi PNG, uses Times-compatible serif fonts and a colour-blind-safe
+  palette, and is sized for a single or double journal column. They are:
+  detection with confidence intervals, confusion matrices (Figure 7),
+  standard vs hard sessions, difficulty zones, agreement and calibration,
+  sensitivity operating points (Table 8), memory weighting (Table 9),
+  decision provenance and explanations, and temperature.
+- **5 booktabs tables:** detection metrics, per-class F (Tables 6/7),
+  significance tests, prompted sensitivity (Table 8) and execution time
+  (Table 10).
+- `main.tex` is a two-column preview wrapper. It is compiled to
+  `results_preview.pdf` when `pdflatex` is installed.
+- To put it into the paper, copy the folder and add
+  `\input{results_section/results}`. It needs the `graphicx` and `booktabs`
+  packages; `placeins` is optional.
+- By hand: `python make_results_section_v34.py [results JSON | --paper-dir
+  <folder>]`.
+- `results_section/` in the repository holds the section for the V33
+  Scenario A run (n = 100), built from that run's printed tables.
+  `presentation/results_section_overleaf.zip` is the same folder, ready to
+  upload to Overleaf.
+
 ### 7. Run order
 
 ```
-python selftest_v34.py              # fingerprint dd5c096b, 242 passed
+python selftest_v34.py              # fingerprint dd5c096b, 248 passed
 python integration_test_v34.py      # 41 passed
 python healthcheck_v34.py --n 100
-python simple_run_v6_triple_llm_v34.py   # ends with the paper tables AND the deck
+python simple_run_v6_triple_llm_v34.py   # ends with paper tables, deck and Results section
 ```
 
 ### 8. Known limitations (not code defects)

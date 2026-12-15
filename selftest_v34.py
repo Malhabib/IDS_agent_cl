@@ -26,7 +26,7 @@ models are healthy -- that is what healthcheck_v34.py measures. Run this first
 (seconds), the healthcheck second (minutes), the study last (hours).
 """
 
-import sys, io, inspect, threading, contextlib
+import sys, io, inspect, threading, contextlib, re
 import numpy as np
 
 import ev_ids_agent_v6_triple_llm_v34 as A
@@ -564,6 +564,31 @@ def _hard_case_checks():
     check("every table is also written as JSON (notes included, for the deck)",
           bool(glob.glob(os.path.join(out, '*', 'tables', 'table_llm_agreement.json'))),
           True)
+
+    # The paper's Results section: LaTeX text, matplotlib figures, booktabs tables.
+    import make_results_section_v34 as RS
+    rs_out = os.path.join(ws, 'results_section')
+    rbuf = io.StringIO()
+    with contextlib.redirect_stdout(rbuf):
+        RS.build(out, rs_out, pdf=False)
+    body = open(os.path.join(rs_out, 'results.tex'), encoding='utf-8').read()
+    figs = glob.glob(os.path.join(rs_out, 'figures', '*.pdf'))
+    tabs = glob.glob(os.path.join(rs_out, 'tables', '*.tex'))
+    check("results section: built with no skipped figure or table",
+          'skipped' in rbuf.getvalue(), False)
+    check("results section: figures outnumber tables (balance)",
+          (len(figs) >= 6, len(tabs) >= 3, len(figs) > len(tabs)), (True, True, True))
+    refs = set(re.findall(r'\\ref\{([^}]+)\}', body))
+    labels = set(re.findall(r'\\label\{([^}]+)\}', body))
+    for t in tabs:
+        labels |= set(re.findall(r'\\label\{([^}]+)\}', open(t, encoding='utf-8').read()))
+    check("results section: every reference has a label", sorted(refs - labels), [])
+    check("results section: every figure and table is cited in the text",
+          sorted(l for l in labels if l.startswith(('fig:', 'tab:')) and l not in refs), [])
+    check("results section: no em or en dashes in the prose",
+          ('\u2014' in body or '\u2013' in body), False)
+    check("results section: states the replica's standard-session accuracy",
+          '0.989' in body, True)
     try:
         import pptx  # noqa: F401
         have_pptx = True

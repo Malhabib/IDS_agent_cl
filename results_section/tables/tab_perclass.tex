@@ -1,0 +1,17 @@
+\begin{table*}[tp]
+\centering
+\caption{F-score per class for each classifier, their majority vote and each LLM agent, in the layout of IDS-Agent Tables 6 and 7. Best value per row in bold.}
+\label{tab:perclass}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccccccccccc}
+\toprule
+Class & RF & LR & KNN & MLP & DT & SVC & GB & Majority & Llama3 & Qwen3.5 & GLM-4.7-flash \\
+\midrule
+Normal & 0.75 & 0.75 & 0.81 & 0.78 & 0.76 & 0.78 & 0.78 & 0.81 & \textbf{0.89} & \textbf{0.89} & 0.87 \\
+Attack & 0.54 & 0.52 & 0.46 & 0.00 & 0.53 & 0.00 & 0.00 & 0.46 & 0.84 & \textbf{0.85} & 0.82 \\
+\midrule
+Macro avg. & 0.65 & 0.63 & 0.64 & 0.39 & 0.64 & 0.39 & 0.39 & 0.64 & \textbf{0.87} & \textbf{0.87} & 0.85 \\
+\bottomrule
+\end{tabular}
+\end{table*}
